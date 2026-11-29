@@ -533,7 +533,16 @@ class TestUIAStaysOutOfAudioHosts:
         juce: bool = False,
     ):
         state = types.SimpleNamespace(
-            hwnd=hwnd, exe=exe, exe_lookups=0, focused_calls=0, juce=juce, scans=0, now=100.0
+            hwnd=hwnd,
+            exe=exe,
+            exe_lookups=0,
+            focused_calls=0,
+            juce=juce,
+            scans=0,
+            now=100.0,
+            focus_hwnd=0,
+            exes={},
+            juce_pids=set(),
         )
         TestUIASkipsWhatCannotAnswer._foreground(monkeypatch, hung=False, pid=os.getpid() + 1)
         monkeypatch.setattr(ctypes.windll.user32, "GetForegroundWindow", lambda: state.hwnd)
@@ -544,15 +553,23 @@ class TestUIAStaysOutOfAudioHosts:
 
         monkeypatch.setattr(ctypes.windll.user32, "GetWindowThreadProcessId", thread_process_id)
 
-        def lookup(_hwnd):
+        def gui_thread_info(_tid, info_ref):
+            info_ref._obj.hwndFocus = state.focus_hwnd or state.hwnd
+            return 1
+
+        monkeypatch.setattr(
+            ctypes.windll.user32, "GetGUIThreadInfo", gui_thread_info, raising=False
+        )
+
+        def lookup(h):
             state.exe_lookups += 1
-            return state.exe
+            return state.exes.get(h, state.exe)
 
         monkeypatch.setattr(pd, "owning_exe_name", lookup)
 
-        def owns_juce(_pid):
+        def owns_juce(pid):
             state.scans += 1
-            return state.juce
+            return state.juce or pid in state.juce_pids
 
         monkeypatch.setattr(pd, "process_owns_juce_window", owns_juce)
         monkeypatch.setattr(pd, "_monotonic", lambda: state.now)
@@ -635,6 +652,46 @@ class TestUIAStaysOutOfAudioHosts:
             state.now += 10
             det.read_focus()
         assert state.scans == 0
+
+    def test_a_foreign_plugin_in_the_tree_does_not_stop_the_host_being_asked(self, monkeypatch):
+        # Focus is the host's own window; the plugin process owns a JUCE window elsewhere.
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_focus_inside_a_foreign_plugin_is_not_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.juce_pids = {4000 + 0x9999}
+        state.focus_hwnd = 0x9999
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+
+    def test_moving_focus_out_of_the_plugin_is_asked_at_once(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 0
+        state.focus_hwnd = 0  # no clock advance: a new key re-classifies immediately
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_moving_focus_into_the_plugin_is_seen_at_once(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        det.read_focus()
+        assert state.focused_calls == 1
+        state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_focus_owner_that_is_a_listed_exe_counts(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.exes = {0x9999: "reaper.exe"}
+        state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 0
 
     def test_the_exe_is_looked_up_once_per_foreground_window(self, monkeypatch):
         det, state = self._setup(monkeypatch, exe="reaper.exe")

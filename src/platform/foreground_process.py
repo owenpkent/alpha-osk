@@ -120,13 +120,28 @@ class _JuceScanner:
     that). The private ``WinDLL``, the callback type and both thunks are built once and kept
     (ctypes never frees them, and this runs on a polled path). One scan at a time: it is only
     called from the focus probe thread, and the scan state lives on the instance.
+
+    A child counts only when it is owned by the target too: a host can embed a bridged
+    plugin's window that belongs to another process, and JUCE is then loaded there, not here.
+    Every window, top-level or child, goes through ``owns_juce_window``, the same predicate the
+    tests use. ``user32`` is injectable so tests can drive the callbacks over a fake tree.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, user32: Any = None) -> None:
         import ctypes
         from ctypes import wintypes
 
-        user32: Any = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+        self._pid_out = wintypes.DWORD(0)
+        self._pid_ref = ctypes.byref(self._pid_out)
+        self._buf = ctypes.create_unicode_buffer(256)
+        self._target = 0
+        self._found = False
+        if user32 is not None:
+            self._user32 = user32
+            self._top: Any = self._on_top
+            self._child: Any = self._on_child
+            return
+        user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
         enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)  # type: ignore[attr-defined,unused-ignore]
         user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
         user32.EnumWindows.restype = wintypes.BOOL
@@ -137,30 +152,32 @@ class _JuceScanner:
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         self._user32 = user32
-        self._pid_out = wintypes.DWORD(0)
-        self._pid_ref = ctypes.byref(self._pid_out)
-        self._buf = ctypes.create_unicode_buffer(256)
-        self._target = 0
-        self._found = False
         self._top = enum_proc(self._on_top)
         self._child = enum_proc(self._on_child)
 
-    def _is_juce(self, hwnd: int) -> bool:
-        return self._user32.GetClassNameW(hwnd, self._buf, 256) > 0 and is_juce_class(
-            self._buf.value
-        )
+    def _owner(self, hwnd: int) -> int:
+        self._user32.GetWindowThreadProcessId(hwnd, self._pid_ref)
+        return int(self._pid_out.value)
+
+    def _class_name(self, hwnd: int) -> str:
+        if self._user32.GetClassNameW(hwnd, self._buf, 256) > 0:
+            return str(self._buf.value)
+        return ""
 
     def _on_child(self, hwnd: int, _lparam: int) -> bool:
-        if self._is_juce(hwnd):
+        owner = self._owner(hwnd)
+        if owner == self._target and owns_juce_window(
+            [(owner, self._class_name(hwnd))], self._target
+        ):
             self._found = True
             return False
         return True
 
     def _on_top(self, hwnd: int, _lparam: int) -> bool:
-        self._user32.GetWindowThreadProcessId(hwnd, self._pid_ref)
-        if self._pid_out.value != self._target:
+        owner = self._owner(hwnd)
+        if owner != self._target:
             return True
-        if self._is_juce(hwnd):
+        if owns_juce_window([(owner, self._class_name(hwnd))], self._target):
             self._found = True
         else:
             self._user32.EnumChildWindows(hwnd, self._child, 0)

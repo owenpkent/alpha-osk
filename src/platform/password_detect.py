@@ -819,22 +819,44 @@ if sys.platform == "win32":
             return pid.value == os.getpid()
 
         # Class-level defaults: tests build detectors with ``__new__``.
-        _audio_verdict_key: Optional[tuple[int, int]] = None
+        _audio_verdict_key: Optional[tuple[int, int, int]] = None
         _audio_verdict = False
         _win32_detector: Optional[_WindowsWin32Detector] = None
         _classified_hwnd = 0
         _audio_name_hit = False
         _juce_scan_at = 0.0
 
-        def _foreground_is_audio_host(self) -> bool:
-            """True when a JUCE plugin may be loaded in the foreground app.
+        @staticmethod
+        def _focus_owner(user32: Any, tid: int, fg_hwnd: int, fg_pid: int) -> tuple[int, int]:
+            """``(hwnd, pid)`` of the window holding keyboard focus in the foreground thread.
 
-            That is a known audio host by exe name, or any process that owns a JUCE window
-            (``process_owns_juce_window``). The exe lookup runs once per ``(hwnd, pid)``, so a
-            steady foreground costs one ``GetWindowThreadProcessId`` per read; a name hit stays
-            cached, any other verdict is re-scanned every ``_JUCE_RESCAN_S``. Fails towards
-            asking UIA, as before.  The window it judged is left in
-            ``_classified_hwnd`` for ``read_focus`` to check again.
+            ``GetFocusedElement`` answers for that window, and a host can embed another
+            process's plugin window. Falls back to the foreground window on any failure.
+            """
+            try:
+                info = _gui_thread_info_struct()()
+                info.cbSize = ctypes.sizeof(info)
+                if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(info)) and info.hwndFocus:
+                    focus = int(info.hwndFocus)
+                    pid = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(focus, ctypes.byref(pid))
+                    if pid.value:
+                        return focus, int(pid.value)
+            except Exception:
+                pass
+            return fg_hwnd, fg_pid
+
+        def _foreground_is_audio_host(self) -> bool:
+            """True when a JUCE plugin may be loaded in the process UIA would query.
+
+            That is the foreground app and, when keyboard focus sits in another process's
+            window (an embedded bridged plugin), that process too. A process counts when it is
+            a known audio host by exe name or owns a JUCE window (``process_owns_juce_window``).
+            The exe lookups run once per ``(hwnd, pid, focus pid)`` key, so a steady foreground
+            costs two cheap user32 calls per read; a name hit stays cached, any other verdict is
+            re-scanned every ``_JUCE_RESCAN_S``. A new key (focus moving into or out of a
+            plugin) re-classifies at once. Fails towards asking UIA, as before.  The window it
+            judged is left in ``_classified_hwnd`` for ``read_focus`` to check again.
             """
             try:
                 user32 = ctypes.windll.user32
@@ -843,20 +865,26 @@ if sys.platform == "win32":
                 if not hwnd:
                     return False
                 pid = wintypes.DWORD(0)
-                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                key = (int(hwnd), int(pid.value))
+                tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                focus_hwnd, focus_pid = self._focus_owner(user32, tid, int(hwnd), int(pid.value))
+                key = (int(hwnd), int(pid.value), focus_pid)
                 now = _monotonic()
                 if key != self._audio_verdict_key:
-                    self._audio_name_hit = is_audio_host_exe(owning_exe_name(hwnd))
+                    hit = is_audio_host_exe(owning_exe_name(hwnd))
+                    if not hit and focus_pid != key[1]:
+                        hit = is_audio_host_exe(owning_exe_name(focus_hwnd))
+                    self._audio_name_hit = hit
                     self._audio_verdict_key = key
-                    rescan = not self._audio_name_hit
+                    rescan = not hit
                 elif self._audio_name_hit:
                     return True
                 else:
                     rescan = now - self._juce_scan_at >= _JUCE_RESCAN_S
                 verdict = True if self._audio_name_hit else self._audio_verdict
                 if rescan:
-                    verdict = process_owns_juce_window(key[1])
+                    verdict = process_owns_juce_window(key[1]) or (
+                        focus_pid != key[1] and process_owns_juce_window(focus_pid)
+                    )
                     self._juce_scan_at = now
                 if verdict != self._audio_verdict:
                     _logger.debug("UIA audio-host verdict is now %s", verdict)
