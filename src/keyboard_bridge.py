@@ -4477,10 +4477,7 @@ class KeyboardBridge(QObject):
 
         try:
             self._predictor.save()
-            try:
-                self._analytics.save()
-            except Exception as exc:  # pragma: no cover — analytics is best-effort
-                _logger.warning("Analytics save before export failed: %s", exc)
+            self._save_analytics_best_effort("export")
             from .platform import get_config_dir
 
             summary = data_export.export_user_data(get_config_dir(), Path(dest_path))
@@ -4495,6 +4492,12 @@ class KeyboardBridge(QObject):
         except Exception as exc:  # pragma: no cover — last-resort
             _logger.exception("Unexpected error during export")
             return f"Unexpected error: {exc}"
+
+    def _save_analytics_best_effort(self, what: str) -> None:
+        try:
+            self._analytics.save()
+        except Exception as exc:  # pragma: no cover (analytics is best-effort)
+            _logger.warning("Analytics save before %s failed: %s", what, exc)
 
     @Slot(str, result="QVariant")
     def inspectUserExport(self, src_path: str) -> dict:
@@ -4543,6 +4546,10 @@ class KeyboardBridge(QObject):
         try:
             from .platform import get_config_dir
 
+            # The rescue archive is built from disk, and the reload below
+            # discards memory, so unsaved learning would be in neither.
+            self._predictor.save()
+            self._save_analytics_best_effort("import")
             data_export.import_user_data(Path(src_path), get_config_dir())
             self._predictor.reload_from_disk()
             try:

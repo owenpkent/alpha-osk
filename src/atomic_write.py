@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +55,33 @@ def atomic_write_text(
                 os.chmod(tmp_path, mode)
             except OSError:
                 pass
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+@contextmanager
+def atomic_write_via(path: Path) -> Iterator[Path]:
+    """Yield a temp path beside *path*; move it onto *path* if the block ends cleanly.
+
+    For a file a library must write itself (a zip, a WAV) rather than a
+    string.  The temp file is a sibling, so the final ``os.replace`` stays
+    on one filesystem.  It is fsynced after the block closes it.  On any
+    exception, ``BaseException`` included, the temp file is removed and
+    *path* is left exactly as it was.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        yield tmp_path
+        with open(tmp_path, "rb+") as fh:
+            os.fsync(fh.fileno())
         os.replace(tmp_path, path)
     except BaseException:
         try:

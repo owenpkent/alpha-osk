@@ -183,6 +183,64 @@ class TestEditing:
         assert DictationHistory(tmp_path / "h").entries() == []
 
 
+def _fail_index_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hist, "atomic_write_json", _boom)
+
+
+class TestTheIndexIsTheCommitPointOfADeletion:
+    def test_a_failed_save_keeps_the_audio_and_the_entry(
+        self, store: DictationHistory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        a, b = _add(store, 2)
+        _fail_index_writes(monkeypatch)
+        assert store.delete(a) is False
+        assert (tmp_path / "h" / f"{a}.wav").exists()
+        assert [e["id"] for e in store.entries()] == [b, a]
+        monkeypatch.undo()
+        again = DictationHistory(tmp_path / "h")
+        listed = {e["id"]: e["hasAudio"] for e in again.entries()}
+        assert listed == {a: True, b: True}
+
+    def test_a_failed_clear_keeps_everything(
+        self, store: DictationHistory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        ids = _add(store, 3)
+        _fail_index_writes(monkeypatch)
+        store.clear()
+        assert [e["id"] for e in store.entries()] == list(reversed(ids))
+        for entry_id in ids:
+            assert (tmp_path / "h" / f"{entry_id}.wav").exists()
+        monkeypatch.undo()
+        again = DictationHistory(tmp_path / "h")
+        assert {e["id"] for e in again.entries() if e["hasAudio"]} == set(ids)
+
+    def test_a_failed_save_while_adding_keeps_the_old_audio_and_the_new_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        store = DictationHistory(tmp_path / "h", limit_bytes=10**9)
+        old = _add(store, 3)
+        store.limit_bytes = 1
+        _fail_index_writes(monkeypatch)
+        assert store.add("dictate", "new", "new", False, 1.0, PCM) == ""
+        listed = store.entries()
+        assert [e["id"] for e in listed[1:]] == list(reversed(old))
+        assert listed[0]["raw"] == "new" and listed[0]["hasAudio"] is True
+        assert all(e["hasAudio"] for e in listed)
+        assert len(list((tmp_path / "h").glob("*.wav"))) == 4
+        monkeypatch.undo()
+        again = DictationHistory(tmp_path / "h")
+        assert {e["id"] for e in again.entries() if e["hasAudio"]} == set(old)
+
+    def test_a_successful_delete_removes_both(self, store: DictationHistory, tmp_path: Path):
+        a, b = _add(store, 2)
+        assert store.delete(a) is True
+        assert not (tmp_path / "h" / f"{a}.wav").exists()
+        assert [e["id"] for e in DictationHistory(tmp_path / "h").entries()] == [b]
+
+
 def _index(directory: Path, payload) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     text = payload if isinstance(payload, str) else json.dumps(payload)

@@ -65,6 +65,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, List, Optional, Set
 
+from .atomic_write import atomic_write_via
 from .prediction.pack_ids import PACK_ID_RE, is_valid_pack_id
 
 _logger = logging.getLogger("DataExport")
@@ -213,10 +214,13 @@ def export_user_data(config_dir: Path, dest: Path) -> ExportSummary:
     }
 
     try:
-        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-            for archive_name, src in file_payloads:
-                zf.write(src, archive_name)
+        # Written beside dest and swapped in, so a failure part-way never
+        # truncates a good backup that is already there.
+        with atomic_write_via(dest) as tmp:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+                for archive_name, src in file_payloads:
+                    zf.write(src, archive_name)
     except OSError as exc:
         raise DataExportError(f"Failed to write export to {dest}: {exc}") from exc
 

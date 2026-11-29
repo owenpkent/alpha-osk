@@ -286,13 +286,23 @@ class DictationHistory:
     def set_limit_bytes(self, limit_bytes: int) -> None:
         """Change the budget and prune to it now, so a lower limit frees space."""
         self.limit_bytes = limit_bytes
-        self._prune()
-        self._save()
+        dropped = self._prune()
+        if self._save():
+            self._release(dropped)
+        else:
+            self._restore(dropped)
 
-    def _prune(self) -> None:
+    def _prune(self) -> list[dict[str, Any]]:
+        """Pop entries over the budget, oldest first, and return them.
+
+        Nothing is unlinked here: the caller saves the index and then calls
+        :meth:`_release`, or :meth:`_restore` if the save failed, so the
+        index stays the commit point and no audio goes before it.
+        """
         entries = self._load()
+        dropped: list[dict[str, Any]] = []
         while len(entries) > MAX_ENTRIES:
-            self._drop(entries.pop())
+            dropped.append(entries.pop())
         # Oldest entries go first when the budget is exceeded.  The newest
         # is never evicted by its own size alone: a single long run over
         # the limit is still the one the user most needs back.  Sizes are
@@ -303,7 +313,7 @@ class DictationHistory:
             each = [self._entry_size(e) + 2 for e in entries]
             total = sum(sizes) + self._encoded_bytes()
             while len(entries) > 1 and total > self.limit_bytes:
-                self._drop(entries.pop())
+                dropped.append(entries.pop())
                 total -= sizes.pop() + each.pop()
         # The index has a byte cap of its own, and `_load` refuses a file
         # over it unread.  Each entry's text is capped, but thousands of
@@ -312,11 +322,19 @@ class DictationHistory:
         while len(entries) > 1 and self._encoded_bytes() > MAX_INDEX_BYTES:
             for _ in range(max(1, len(entries) // 20)):
                 if len(entries) > 1:
-                    self._drop(entries.pop())
+                    dropped.append(entries.pop())
+        return dropped
 
-    def _drop(self, entry: dict[str, Any]) -> None:
-        self._sizes.pop(entry["id"], None)
-        self._unlink(self._wav_path(entry["id"]))
+    def _release(self, dropped: list[dict[str, Any]]) -> None:
+        """Delete the audio of entries whose removal the index now records."""
+        for entry in dropped:
+            self._sizes.pop(entry["id"], None)
+            self._unlink(self._wav_path(entry["id"]))
+
+    def _restore(self, dropped: list[dict[str, Any]]) -> None:
+        """Put pruned entries back at the old end, after a failed save."""
+        assert self._entries is not None
+        self._entries.extend(reversed(dropped))
 
     # --- public API -----------------------------------------------------
 
@@ -351,9 +369,14 @@ class DictationHistory:
             self._measure_audio(entry_id) if pcm and self._write_wav(entry_id, pcm) else 0
         )
         entries.insert(0, entry)
-        self._prune()
+        dropped = self._prune()
         if not self._save():
+            # The index on disk still lists the old runs, so their audio
+            # stays. The new run stays in memory with its audio for this
+            # session (speech is never lost); it just is not on disk.
+            self._restore(dropped)
             return ""
+        self._release(dropped)
         return entry_id
 
     def count(self) -> int:
@@ -402,14 +425,20 @@ class DictationHistory:
         entries = self._load()
         for i, entry in enumerate(entries):
             if entry["id"] == entry_id:
-                self._drop(entries.pop(i))
-                return self._save()
+                removed = entries.pop(i)
+                if not self._save():
+                    entries.insert(i, removed)
+                    return False
+                self._release([removed])
+                return True
         return False
 
     def clear(self) -> None:
         entries = self._load()
-        for entry in entries:
-            self._drop(entry)
+        removed = list(entries)
         entries.clear()
+        if not self._save():
+            entries.extend(removed)
+            return
+        self._release(removed)
         self._remove_orphans()
-        self._save()

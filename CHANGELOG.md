@@ -4,6 +4,11 @@ All notable changes to Alpha-OSK are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **A failed backup no longer wipes your previous one.** Saving a Data Backup over an existing file used to empty that file first, so a full disk or an interruption part-way left a nearly empty archive in its place. The backup is now written to a temporary file and swapped in only when it is complete; if anything goes wrong, the old backup is left as it was.
+- **A failed History deletion no longer loses the recording.** If the keyboard could not save the History list (a full disk, say), deleting a run still erased its recording, and the run came back without audio at the next start. The recording is now erased only after the list is saved; if the save fails, the run stays as it was. Clearing History and trimming it to its size limit follow the same order.
+- **Restoring a backup no longer loses what you just learned.** Before replacing your data, the keyboard saves a safety copy so you can undo the restore, but that copy was made from the last saved model, so words learned since then were in neither the copy nor the restored data. The current model is now saved first, so the safety copy includes it.
+
 ## [2.0.0] (2026-11-20)
 
 **2.0 is the dictation release.** Over the 1.x line, Alpha-OSK learned to take your voice as well as your clicks: click the microphone, speak, and your words are typed into whatever app you are using. AI cleanup can tidy the punctuation and recognition slips, Write with AI can turn what you say into a draft you check before it goes in, and History keeps your recent runs, with their recordings, on your own computer. Dictation is off by default and uses your own Deepgram key (and your own Anthropic key for the Claude features); word prediction still runs entirely on your machine. This release also carries three fixes:

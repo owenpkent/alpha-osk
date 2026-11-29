@@ -5905,3 +5905,25 @@ class TestAvailableBoundsAt:
     def test_the_slot_is_registered_with_the_meta_object(self):
         meta = KeyboardBridge.staticMetaObject
         assert meta.indexOfMethod("availableBoundsAt(double,double)") >= 0
+
+
+class TestImportRescuesUnsavedLearning:
+    def test_the_rescue_archive_holds_what_was_learned_since_the_last_save(
+        self, bridge: KeyboardBridge, tmp_path: Path
+    ):
+        import json
+        import zipfile
+
+        from src.platform import get_config_dir
+
+        older = tmp_path / "older.zip"
+        assert bridge.exportUserData(str(older)) == ""
+        bridge._predictor._ngram.learn_word("zzqfreshlearned")
+
+        assert bridge.importUserData(str(older)) == ""
+
+        rescues = list((get_config_dir() / "exports").glob("rescue-*.zip"))
+        assert len(rescues) == 1
+        with zipfile.ZipFile(rescues[0]) as zf:
+            model = json.loads(zf.read("models/ngram_model.json"))
+        assert "zzqfreshlearned" in model["user_vocab"]

@@ -202,6 +202,55 @@ class TestExport:
         assert "BAD NAME" not in summary.pack_ids
 
 
+class TestAFailedExportKeepsThePreviousBackup:
+    @staticmethod
+    def _config(tmp_path: Path) -> Path:
+        config = tmp_path / "config"
+        config.mkdir()
+        _seed_config(config)
+        return config
+
+    @staticmethod
+    def _fail_after_the_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(*_a: object, **_k: object) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(zipfile.ZipFile, "write", _boom)
+
+    def test_the_original_bytes_survive(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = self._config(tmp_path)
+        out = tmp_path / "out" / "backup.zip"
+        export_user_data(config, out)
+        before = out.read_bytes()
+        self._fail_after_the_manifest(monkeypatch)
+        with pytest.raises(DataExportError):
+            export_user_data(config, out)
+        assert out.read_bytes() == before
+        assert [p.name for p in out.parent.iterdir()] == ["backup.zip"]
+
+    def test_nothing_is_left_when_there_was_no_backup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = self._config(tmp_path)
+        out = tmp_path / "out" / "backup.zip"
+        self._fail_after_the_manifest(monkeypatch)
+        with pytest.raises(DataExportError):
+            export_user_data(config, out)
+        assert list(out.parent.iterdir()) == []
+
+    def test_a_successful_export_replaces_the_old_backup(self, tmp_path: Path) -> None:
+        config = self._config(tmp_path)
+        out = tmp_path / "out" / "backup.zip"
+        out.parent.mkdir()
+        out.write_bytes(b"an older, different backup")
+        export_user_data(config, out)
+        with zipfile.ZipFile(out) as zf:
+            assert "manifest.json" in zf.namelist()
+        assert [p.name for p in out.parent.iterdir()] == ["backup.zip"]
+
+
 class TestInspect:
     def test_round_trip_manifest(self, tmp_path: Path) -> None:
         config = tmp_path / "config"
