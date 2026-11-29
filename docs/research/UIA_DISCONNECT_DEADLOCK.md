@@ -1,8 +1,9 @@
 # A DAW hang where alpha-osk's focus probe may be the trigger
 
 > **Status: open. The plugin half is explained, alpha-osk's half is not.** Written 2026-11-28
-> from one crash dump on the maintainer's machine, desk-researched the same day. Nothing here
-> is reproduced yet, and no fix is chosen: see *Options*. Machine-side record:
+> from one crash dump on the maintainer's machine, desk-researched the same day, first
+> measurement 2026-11-29. The hang itself is not reproduced, and no fix is chosen: see
+> *Options*. Machine-side record:
 > `homelab-audio/docs/operations/troubleshooting.md`, "Live freezes and Windows closes it".
 
 ## What happened
@@ -45,7 +46,9 @@ What the code shows (read 2026-11-28 on `main`, after 2.0.0):
 
 No leak or held reference was found. The open question is **timing**: whether a 5 Hz
 `GetFocusedElement` against a DAW's focused window opens connections often enough to meet a
-plugin's `UiaDisconnectAllProviders` in the window where UIA deadlocks.
+plugin's `UiaDisconnectAllProviders` in the window where UIA deadlocks. (Measured since: a
+poll opens no connection, it reuses a standing one. The question becomes what happens to
+that connection during the disconnect. See *Measured 2026-11-29*.)
 
 ## What the research found (2026-11-28)
 
@@ -94,34 +97,59 @@ maintainer's machine), or **reasoned** (inference, unproven).
 - **Nothing found** naming this deadlock in the NVDA, Chromium, Firefox, Qt, WPF, Electron,
   Flutter or Windows Terminal trackers, and nothing public on `OverlappedIOManager` or
   `ChannelBasedServerConnectionManager`. Question 1 below cannot be answered from documents.
-- **Observed.** Each provider process owns one named pipe, `\\.\pipe\UIA_PIPE_<pid>_<hex>`
-  (ten pipes for ten processes when listed). A client connection is then an instance of that
-  pipe, which fits `AddChannel` running once per connection. Whether one `GetFocusedElement`
-  opens a new instance or reuses the last is still unknown, but it is now **measurable**
-  without a repro (see *Tests*, 1).
+- **Observed.** UIA's transport is a named pipe in the provider process,
+  `\\.\pipe\UIA_PIPE_<provider pid>_<hex>`. Ten existed when listed, for ten different
+  processes, one instance each.
 - **Read.** NVDA is event-driven: `AddFocusChangedEventHandler`, with `CoalesceEvents` and
   `ConnectionRecoveryBehavior` enabled, and `GetFocusedElement` only as a one-off fetch
   (`source/UIAHandler/__init__.py`). How Narrator, Voice Access, TabTip, TextInputHost and
   other on-screen keyboards track focus was not found.
 
+### Measured 2026-11-29: the probe keeps one connection per app and reuses it
+
+Two read-only measurements on the maintainer's machine, alpha-osk 2.0.0 running as usual.
+Neither involved Live or a JUCE plugin.
+
+- **Process Monitor, 15 s, every process.** All UIA pipe traffic in the capture was
+  alpha-osk talking to the app in front (Chrome): 38 bursts in 7.7 s, one per 200 to 216 ms,
+  each seven writes and three reads on the same pipe. **No process opened a UIA pipe during
+  the capture**, though opens of other pipes were recorded, so they would have shown.
+  TabTip and TextInputHost were running and touched no UIA pipe.
+- **Pipe list sampled every 16 ms for 20 s** with VS Code in front (about 100 polls): the
+  set of ten pipes and their instance counts never changed.
+
+So a poll does **not** open a channel. The connection to a provider process is made once and
+reused, and it outlives the app's time in front: pipes existed for nine processes that were
+not in front. Live had been running for minutes and had no UIA pipe at all, which fits a
+channel being created on first contact. Limits: one short capture, a Chromium provider
+rather than JUCE's, and no window was closed during it. Whose connections the nine idle
+pipes are was not established.
+
 ### What follows from it (reasoned, not measured)
 
 1. **The cause is the plugin's call; any UIA client can be the other half.** TabTip and
    TextInputHost run on every Windows 11 machine. Silencing alpha-osk in a DAW removes one
-   suspect, it does not make the hang impossible.
-2. **Closing a window is a focus change.** A client that reads on a focus event reads at the
+   suspect, it does not make the hang impossible. In the capture above, though, alpha-osk
+   was the only process using UI Automation at all.
+2. **The new connection in the dump is most likely a reconnect.** A poll opens nothing while
+   its connection stands, so the `AddChannel` on Live's I/O thread was either a client's first
+   contact with Live or a client whose connection had just been cut. `UiaDisconnectAllProviders`
+   cuts every connection, and JUCE also disconnects each provider as its component is
+   destroyed. A client that asks again within moments would come straight back in. alpha-osk asks again
+   within 200 ms, always.
+3. **Closing a window is a focus change.** A client that reads on a focus event reads at the
    very moment a plugin tears down. A timer poll is uncorrelated with it: if the unsafe window
-   is `W` ms and every poll opens a channel, a 200 ms poll lands in it about `W / 200` of the
-   time. So the event-driven clients are at least as likely a culprit as our poll, and
-   "ask only when focus changes" could raise our own odds unless the read is delayed.
-3. **A list of DAW names is a guess.** JUCE plugins also load in video editors, OBS,
+   is `W` ms, a 200 ms poll lands in it about `W / 200` of the time. So "ask only when focus
+   changes" could raise our own odds unless the read is delayed.
+4. **A list of DAW names is a guess.** JUCE plugins also load in video editors, OBS,
    notation programs and standalone hosts.
 
 ## Research questions
 
 1. Does a `GetFocusedElement` from an MTA client open a new server-side channel in the target
    process each call, or reuse one per process or per window? What closes it?
-   **Not documented anywhere found; measure it (*Tests*, 1).**
+   **Measured: one per provider process, reused by every call.** Not documented anywhere
+   found. What closes it is still unknown; it survives the app leaving the foreground.
 2. Is the `AddChannel_AnyThread` versus `DisconnectAllReadWriteChannels` deadlock a known
    UIAutomationCore issue? **No public report found.** One unanswered hang in
    `UiaDisconnectProvider`, and JUCE's two commits, which treat the call as unsafe in a plugin
@@ -140,11 +168,12 @@ Anything here that opens a window, needs elevation or may hang a process runs **
 the maintainer asks**, never in CI or alongside other tests, and never against a real DAW
 session with unsaved work.
 
-1. **Who connects to Live, and how often.** No hang risk; do this first. Process Monitor,
-   filtered to paths containing `UIA_PIPE_<Live's pid>`, for a minute with Live in front and
-   a JUCE plugin window focused, then across a few opens and closes of that window (Set
-   saved). Count the opens per client process. It answers question 1 (one open per poll, or
-   one per session), and shows which clients connect at the moment of a close.
+1. **Who connects, and how often.** Done for the general case on 2026-11-29, see *Measured*.
+   **Still to do, against Live:** Process Monitor (or the pipe list, which needs no
+   elevation) while a JUCE plugin window is opened and closed a few times, Set saved. What to
+   look for: whether Live's UIA pipe disappears at a close, and which process opens the next
+   one and how soon. That tests the reconnect reading directly. It is the trigger itself, so
+   it can hang Live.
 2. **Read the existing dump again.** The I/O thread blocked in `AddChannel_AnyThread` is
    holding the connection being added; the pipe instance or its handle may name the client
    process. Untested whether that is recoverable post-mortem.
@@ -152,7 +181,7 @@ session with unsaved work.
    window with a raw `IRawElementProviderSimple`) and calls `UiaDisconnectAllProviders` on
    close, in a loop: open, focus, close, about 1000 times. Run it with no client, then with
    alpha-osk's probe at 0.2 s, then with a standalone 0.02 s poller to make the race likely,
-   then with a client that reads on a focus event, at 0 ms and at 300 ms delay (the second
+   then with a client that reads on a focus event, at 0 ms and at 300 ms delay (the third
    point under *What follows from it*). Record the hangs per 1000 closes for each. A watchdog
    kills the test app after 5 s stuck.
 4. **On the real rig.** With BigSky loaded in Live, open and close its window 50 times with
@@ -178,7 +207,7 @@ use the Win32 detector (`EM_GETPASSWORDCHAR`, no UIA channel) for those windows 
 going blind. Small and reversible. Loses UIA password detection in a DAW (a plugin's licence
 dialog drawn by JUCE would not be seen; the manual Learning switch still works) and the
 focused-element reset there (the foreground, caret, click, Tab and nav resets remain). Limits:
-the list is a guess (point 3 above), and it protects only against alpha-osk. Needed before the
+the list is a guess (point 4 above), and it protects only against alpha-osk. Needed before the
 Octavium music view lands, since that plan keeps the DAW focused while the user plays
 (`docs/roadmap/OCTAVIUM_INTEGRATION.md`).
 
@@ -188,9 +217,11 @@ tick, and makes the UIA read only when that pair changed, about 300 ms after the
 a slow heartbeat (2 s or so) for focus that moves inside one window, as it does in a web
 page. The keystroke path keeps asking on demand, so a password field is still caught before
 its first character is learned. Covers every host with no list and cuts UIA traffic to every
-app. Costs: the privacy indicator and the focused-element reset can lag by a heartbeat for
-in-window moves, which touches the timing in `CONTEXT_RESET.md`; and typing still reads at
-keystroke rate. Wants the repro's numbers first.
+app. With the reconnect reading, its value is the delay and the quiet between changes: a
+cut connection is no longer re-made within 200 ms. Costs: the privacy indicator and the
+focused-element reset can lag by a heartbeat for in-window moves, which touches the timing
+in `CONTEXT_RESET.md`; and typing still reads at keystroke rate. Wants the repro's numbers
+first.
 
 **D. Hold off after a window in the foreground process is destroyed.** `ShellPopupYielder`'s
 WinEvent hook already receives `EVENT_OBJECT_DESTROY` to `EVENT_OBJECT_HIDE` for every
@@ -200,13 +231,17 @@ at module shutdown, which no window event announces. Weaker than C, which gets t
 for free.
 
 **E. Switch to a UIA focus-changed event handler, as NVDA does.** Recorded as a poor fit.
-It registers alpha-osk as a listener in every provider process (a standing connection for
-`UiaDisconnectAllProviders` to tear down, where today there may be none between polls) and
-it reads exactly when a window closes (point 2 above).
+It registers alpha-osk as a listener in every provider process and it reads exactly when a
+window closes (point 3 above).
+
+**Not an option yet: dropping the connection to an app that left the foreground.** The
+standing connections are what a disconnect has to tear down. Whether a client can close one
+(releasing and re-creating the automation object, perhaps) is untested.
 
 ## Recommendation
 
-A at once, since it is the real fix and costs one message. Test 1 next: ten minutes, no hang
-risk, and it decides whether alpha-osk opens a channel per poll at all. Then B, as insurance
-for the maintainer's own rig and ahead of Octavium; if the hang returns with B in place, that
-is itself evidence for TabTip or TextInputHost. C only with repro numbers behind it.
+A at once, since it is the real fix and costs one message. Then B, as insurance for the
+maintainer's own rig and ahead of Octavium: the measurement made alpha-osk the likelier
+client, not the less likely one. If the hang returns with B in place, that is itself
+evidence for TabTip or TextInputHost. The Live half of test 1 when the maintainer wants to
+confirm the mechanism. C only with repro numbers behind it.
