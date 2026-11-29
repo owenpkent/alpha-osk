@@ -45,7 +45,7 @@ On Windows, while an audio plugin host (Ableton Live, Reaper, Cubase, FL Studio 
 
 Why: the probe is a UIA client that keeps a standing connection into the foreground app. A JUCE plugin before 9.0.1 can call `UiaDisconnectAllProviders` inside the host, and if a client reconnects at that moment the host deadlocks (`docs/research/UIA_DISCONNECT_DEADLOCK.md`).
 
-Limitations: a password field a plugin draws itself is not detected there (the manual Learning switch still works), and the host list is a best effort, extended as reports come in. The verdict is cached per `(hwnd, pid)`. Tests: `TestUIAStaysOutOfAudioHosts`.
+Limitations: a password field a plugin draws itself is not detected there (the manual Learning switch still works), and the host list is a best effort, extended as reports come in. The verdict is cached per `(hwnd, pid)`. It is a verdict on the window that was in front when it was taken, while `GetFocusedElement` answers for whatever has focus when it runs, so `read_focus` reads the foreground window once more just before the query and skips the read if it changed (a host being activated). That narrows the gap to a few instructions; it does not close it. FL Studio's bridge process (`ilbridge.exe`, one per bridged plugin, which can own a window of its own) and its 32-bit scaled launcher are on the list for the same reason as the hosts. Tests: `TestUIAStaysOutOfAudioHosts`.
 
 ### Key files
 - `src/platform/focus_probe.py` - `FocusProbe` / `FocusReading`: the thread that owns the detector on Windows, its stored reading, and the bounded `request()`

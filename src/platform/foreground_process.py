@@ -16,6 +16,11 @@ AUDIO_HOST_PROCESS_NAMES: frozenset[str] = frozenset(
     {
         "reaper.exe",
         "fl.exe",
+        # The 32-bit DPI-scaled launcher; "fl64" below covers its 64-bit twin.
+        "fl (scaled).exe",
+        # FL Studio's bridge: one process per bridged plugin, and a bridged
+        # plugin can open in a window of its own that this process owns.
+        "ilbridge.exe",
         "studio one.exe",
         "protools.exe",
         "reason.exe",

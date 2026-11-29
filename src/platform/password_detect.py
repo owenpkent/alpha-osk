@@ -813,17 +813,20 @@ if sys.platform == "win32":
         _audio_verdict_key: Optional[tuple[int, int]] = None
         _audio_verdict = False
         _win32_detector: Optional[_WindowsWin32Detector] = None
+        _classified_hwnd = 0
 
         def _foreground_is_audio_host(self) -> bool:
             """True when an audio plugin host is the foreground app.
 
             The verdict is cached per ``(hwnd, pid)`` so a steady foreground costs one
             ``GetWindowThreadProcessId`` per read, not an ``OpenProcess``. Fails towards
-            asking UIA, as before.
+            asking UIA, as before.  The window it judged is left in
+            ``_classified_hwnd`` for ``read_focus`` to check again.
             """
             try:
                 user32 = ctypes.windll.user32
                 hwnd = user32.GetForegroundWindow()
+                self._classified_hwnd = int(hwnd or 0)
                 if not hwnd:
                     return False
                 pid = wintypes.DWORD(0)
@@ -875,6 +878,15 @@ if sys.platform == "win32":
                 if self._win32_detector is None:
                     self._win32_detector = _WindowsWin32Detector()
                 return None, self._win32_detector.check()
+            # The verdict above is for the window that was in front when it
+            # was taken, but GetFocusedElement answers for whatever has focus
+            # when it runs.  If the foreground moved in between (an app being
+            # activated, the moment a host comes to the front), skip this
+            # read; the next one classifies the new window.  Best effort: a
+            # switch in the few instructions left before the call still gets
+            # through.
+            if int(ctypes.windll.user32.GetForegroundWindow() or 0) != self._classified_hwnd:
+                return None, False
 
             element = ctypes.c_void_p()
             try:

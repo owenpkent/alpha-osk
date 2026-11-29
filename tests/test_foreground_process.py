@@ -17,6 +17,8 @@ from src.platform.foreground_process import is_audio_host_exe, owning_exe_name
         "FL64.exe",
         "FL64 (scaled).exe",
         "FL.exe",
+        "FL (scaled).exe",
+        "ilbridge.exe",
         "Bitwig Studio.exe",
         "BitwigPluginHost-X64-SSE41.exe",
         "Cubase14.exe",

@@ -584,6 +584,38 @@ class TestUIAStaysOutOfAudioHosts:
         det.read_focus()
         assert state.exe_lookups == 2
 
+    @pytest.mark.parametrize("exe", ["ilbridge.exe", "fl (scaled).exe"])
+    def test_fl_studios_bridge_and_scaled_launcher_are_never_asked(self, monkeypatch, exe):
+        # A bridged plugin can own the foreground window through ilbridge.exe.
+        det, state = self._setup(monkeypatch, exe=exe)
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_a_host_that_comes_to_the_front_during_the_check_is_not_asked(self, monkeypatch):
+        # The verdict is for the window that was in front; the query would
+        # answer for the one in front when it runs.
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        real_lookup = pd.owning_exe_name
+
+        def lookup_while_the_host_activates(hwnd):
+            name = real_lookup(hwnd)
+            state.hwnd = 0x9999  # Ableton Live takes the foreground here
+            return name
+
+        monkeypatch.setattr(pd, "owning_exe_name", lookup_while_the_host_activates)
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+        # The next read classifies the new window in its own right.
+        state.exe = "ableton live 12 suite.exe"
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_an_ordinary_app_that_stays_in_front_is_asked_after_the_recheck(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        det.read_focus()
+        det.read_focus()
+        assert state.focused_calls == 2
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
 class TestUIAReadsOnlyTheBool:
