@@ -143,6 +143,10 @@ _PER_EVENT_RAW_S = 0.02
 # one by the full timeout while the binary is wedged.
 _PROBE_RETRY_S = 30.0
 _PROBE_MARKER = "<keycode>:<pressed>"
+# ydotool 1.x connects to ydotoold's socket before it parses a subcommand, so
+# with no daemon ``key --help`` prints only this (v1.0.4 ``Client/ydotool.c``),
+# never the help. It says nothing about the generation.
+_PROBE_NO_DAEMON = "failed to connect socket"
 
 # Linux input-event-codes (include/uapi/linux/input-event-codes.h), which is
 # what ydotool 1.x's ``key`` takes.  Keyed by the names the bridge sends
@@ -467,7 +471,8 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         The first call runs on the UI thread, bounded by the normal
         timeout, inside the first key press.  An answer is cached for good.
         A probe that tells us nothing (the binary would not start, timed
-        out, or printed nothing) assumes ``"raw"``, since 1.x is what
+        out, printed nothing, or only 1.x's "no ydotoold" error, which it
+        prints instead of the help) assumes ``"raw"``, since 1.x is what
         current distributions ship, but is NOT cached, in case the binary
         was only briefly missing; it is retried no sooner than
         ``_PROBE_RETRY_S`` later so a wedged tool does not stall every key.
@@ -478,7 +483,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             return "raw"
         result = _run(["ydotool", "key", "--help"], capture=True)
         text = ((result.stdout or "") + (result.stderr or "")) if result else ""
-        if not text.strip():
+        if not text.strip() or (_PROBE_NO_DAEMON in text and _PROBE_MARKER not in text):
             self._probe_retry_at = _now() + _PROBE_RETRY_S
             _logger.warning("Could not tell which ydotool this is; assuming 1.x")
             return "raw"

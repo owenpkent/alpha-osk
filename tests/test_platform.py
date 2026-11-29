@@ -793,6 +793,26 @@ class TestLinuxYdotoolFlavourProbe:
             ["ydotool", "key", "d"],
         ]
 
+    def test_no_daemon_yet_is_not_read_as_zero_point_one(self, monkeypatch):
+        # Real ydotool 1.0.4 output with ydotoold not running: the client
+        # fails on the socket before it would print the help. Caching that as
+        # "named" would send 0.1.x syntax (keycode 0 to 1.x) all session once
+        # the daemon came up, e.g. when the keyboard autostarts first.
+        no_daemon = (
+            "failed to connect socket `/run/user/1000/.ydotool_socket': "
+            "No such file or directory\nPlease check if ydotoold is running.\n"
+        )
+        synth, calls, clock = self._make(
+            monkeypatch, [self._out(stderr=no_daemon, code=2), self._out(stdout=self.HELP_1X)]
+        )
+        synth.send_key("c")
+        assert calls[1] == ["ydotool", "key", "46:1", "46:0"]
+        assert synth._ydotool_flavour is None
+        clock[0] += 31.0
+        synth.send_key("c")
+        assert sum(c == ["ydotool", "key", "--help"] for c in calls) == 2
+        assert synth._ydotool_flavour == "raw"
+
     def test_a_failed_probe_assumes_raw_and_is_not_cached(self, monkeypatch):
         synth, calls, clock = self._make(
             monkeypatch, [None, self._out(stderr="Usage: key [--delay <ms>]", code=255)]
