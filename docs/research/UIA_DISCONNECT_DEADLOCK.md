@@ -2,8 +2,9 @@
 
 > **Status: open. The plugin half is explained, alpha-osk's half is not.** Written 2026-11-28
 > from one crash dump on the maintainer's machine, desk-researched the same day, first
-> measurement 2026-11-29. The hang itself is not reproduced; two mitigations were chosen
-> ahead of the repro, see *Decision*. Machine-side record:
+> measurement 2026-11-29. The hang itself is not reproduced. One mitigation shipped ahead of
+> the repro (no UI Automation into a process with JUCE loaded); a second was built twice and
+> withdrawn. See *Decision*. Machine-side record:
 > `homelab-audio/docs/operations/troubleshooting.md`, "Live freezes and Windows closes it".
 
 ## What happened
@@ -211,8 +212,8 @@ session with unsaved work.
 
 ## Options
 
-B and C were chosen, see *Decision*. A to C stand alone and can be combined; D to G are
-recorded so they are not rediscovered.
+B was built and then widened; C was built twice and withdrawn. See *Decision*. A to C stand
+alone and can be combined; D to G are recorded so they are not rediscovered.
 
 **A. Get the plugins fixed.** Report to Strymon with the specifics: BigSky 1.3.2 ships JUCE
 8.0.8, and JUCE commit `2e51802c4b` (in 9.0.1) stops a plugin calling
@@ -278,12 +279,38 @@ nothing announced. A (the report to Strymon) goes out alongside. D, E and G are 
 F waits for the repro. The Live half of test 1 and the repro are still worth running: they
 are what would show whether the reconnect reading is right.
 
-**C was narrowed after review (same day).** The first build went quiet whenever nothing
-announced a change, and the 5 Hz poll turned out to be what several paths relied on: a pill
-tapped after focus moved to another field of the same window was applied to the new field's
-text, dictation could start in a password field before privacy mode caught up, and an editor
-that re-identified its node later than the settle time lost the word in progress. C is now
-**quiet only when the keyboard is idle**: the probe keeps the old rate while the pointer is
-over the keyboard, for the churn grace after our own keystroke, and while dictation runs,
-and a pill tap or a dictation start reads the focused field first. The idle case, pointer in
-the DAW and nobody typing, is the one the hang needs, and it is the one that stays quiet.
+### C was built twice and withdrawn (2026-11-29, PR #270, closed)
+
+Do not rebuild it without reading this.
+
+- **First build:** the probe read only on a signature change, a note from the bridge, or a
+  2 s heartbeat. Review found that the 5 Hz poll was what several paths relied on: a pill
+  tapped after focus moved to another field of the same window was applied to the new
+  field's text, dictation could start in a password field before privacy mode caught up, and
+  an editor that re-identified its node later than the settle time lost the word in progress.
+- **Second build:** quiet only while the keyboard was idle (awake while the pointer was over
+  it, for 1.5 s after our own keystroke, and during dictation), with a fresh read before a
+  pill tap or a dictation start. Review found the same class again, now at **activation from
+  idle**: a tap that arrives with no hover first (a touch, a scanner, a jumped pointer) acts
+  before a slow provider can answer. A word typed into a password field was learned and
+  counted, dictation started on a stale reading, and a stale pill overwrote another field.
+
+The cause is structural. Any quiet period leaves the first action after it on a stale
+reading for as long as the provider takes to answer, and the answer can take longer than the
+tap. Closing that needs a "focus not yet confirmed" state that suppresses learning and
+analytics, refuses dictation and refuses pills until a reading lands: a lot of new machinery
+in the password-handling path, against a mechanism that is still unproven. The maintainer
+withdrew C rather than build it.
+
+### What replaced it: skip every process that has JUCE loaded (in PR #269)
+
+B's weakness was the list of names. The hazard is narrower than "audio host": it is JUCE
+before 9.0.1 inside the process. JUCE names its window classes `JUCE_` plus hex digits in
+every version checked (6.1.2, 7.0.12, 8.0.8, 9.0.1), for its component windows and for the
+hidden top-level message window each module instance creates. So the probe now also skips
+UI Automation for any foreground process that owns a window of such a class, found with
+`EnumWindows` / `EnumChildWindows` alone. That covers video editors, OBS and unlisted DAWs
+with no list, changes nothing for apps without JUCE, and opens no handle to the process
+(listing its loaded modules would need memory-read access, which anti-cheat software in
+games can object to). The cost is the one B already pays: no automatic password detection
+in those processes.
