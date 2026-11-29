@@ -1183,6 +1183,8 @@ class TestContextTracking:
         # buffer reflects "we already typed it and pressed space".
         ngram._candidate_counts["zephyrish"] = 1
         bridge._context_buffer = "zephyrish "
+        # ...and the boundary record says that space counted it.
+        bridge._boundary_words = ["zephyrish"]
         # Backspace pops the trailing space → rehydrate fires.
         bridge.pressSpecialKey("backspace")
         assert bridge._current_word == "zephyrish"
@@ -6009,17 +6011,68 @@ class TestCtrlBackspaceOnlyTrustsAPlainWord:
         assert bridge._context_buffer == "work "
 
     def test_the_rest_of_an_email_address_survives(self, bridge: KeyboardBridge):
-        # "office@g" leaves "office@".  Dropping the whole run lost the
-        # domain suggestions, and the next dot then got an auto-space:
-        # "office@example. com".
+        """KNOWN LIMITATION: "office@g" resets, so the address is forgotten.
+
+        Where a word starts after punctuation is the target's decision: a
+        Unicode-aware editor keeps "@" inside the run and a classic Win32 edit
+        breaks only on spaces, so the only boundary every editor agrees on is
+        whitespace.  A word that does not follow one is therefore not trusted,
+        and the keyboard no longer knows it is inside an address: the next dot
+        gets its auto-space ("office@example. com").  A reset cannot corrupt
+        text; a wrong guess can.
+        """
         _type(bridge, "office@g")
         bridge.toggleCtrl()
         bridge.pressSpecialKey("backspace")
-        assert _screen(bridge) == "office@"
-        assert bridge._raw_token == "office@"
         assert bridge._current_word == ""
-        _type(bridge, "example.com")
-        assert _screen(bridge) == "office@example.com"
+        assert bridge._context_buffer == ""
+        assert bridge._raw_token == ""
+
+    @pytest.mark.parametrize("compat", [False, True])
+    def test_a_curly_apostrophe_cannot_make_a_pill_eat_earlier_text(
+        self, bridge: KeyboardBridge, compat: bool
+    ):
+        # A Qt line edit deletes the whole contraction on Ctrl+Backspace, while
+        # the bridge counts the curly apostrophe as a separator.  Trusting "t"
+        # as the word made the pill after one more Backspace overwrite
+        # "important" ("importante ", or "importdone " in Compatibility Mode).
+        bridge.setCompatMode(compat)
+        _type(bridge, "important don’t")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge, word_chars="’'") == "important "
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge, word_chars="’'") == "important"
+        bridge.pressPrediction("done")
+        # Nothing before the deleted contraction was touched, and the pill is
+        # typed whole, as the next word.
+        assert _screen(bridge, word_chars="’'") == "importantdone "
+
+    def test_a_word_after_a_slash_resets(self, bridge: KeyboardBridge):
+        _type(bridge, "folder/hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == ""
+        assert bridge._context_buffer == ""
+
+    def test_a_plain_word_at_the_start_of_the_buffer_is_followed(self, bridge: KeyboardBridge):
+        _type(bridge, "hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == ""
+        assert bridge._current_word == ""
+        assert bridge._word_prefix_lost is False
+
+    def test_a_word_whose_opening_was_cut_away_is_not_trusted(self, bridge: KeyboardBridge):
+        # After a caret-neutral reset the buffer is empty although "work" is on
+        # screen, so "empty buffer" does not mean "nothing before the word".
+        _type(bridge, "work")
+        bridge._reset_typing_context(keep_snippet_offer=True)
+        _type(bridge, "hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == ""
+        assert bridge._word_prefix_lost is True
 
     def test_ctrl_shift_backspace_is_another_command(self, bridge: KeyboardBridge):
         # A Qt QPlainTextEdit leaves the text alone.  Treating it as
@@ -6356,3 +6409,55 @@ class TestRemovingSentencePunctuation:
         bridge.pressSpecialKey("backspace")
         assert _screen(bridge) == "hello"
         assert bridge._current_word + bridge._context_buffer == "hello"
+
+
+class TestBackspaceRetractsOnlyTheBoundaryItBackspacedOver:
+    """Each boundary records what it handed the learner, so none is guessed."""
+
+    @staticmethod
+    def _sightings(bridge: KeyboardBridge, word: str) -> int:
+        return TestBackspaceOnlyRetractsWhatWasCounted._sightings(bridge, word)
+
+    def test_two_boundaries_back_does_not_erase_an_unrelated_sighting(self, bridge: KeyboardBridge):
+        _type(bridge, "zztail ")  # one earlier sighting
+        _type(bridge, "some")
+        bridge._reset_typing_context(keep_snippet_offer=True)  # the caret did not move
+        _type(bridge, "zztail zzreal ")  # the tail is not counted, zzreal is
+        assert (self._sightings(bridge, "zztail"), self._sightings(bridge, "zzreal")) == (1, 1)
+        bridge.pressSpecialKey("backspace")  # over the space after zzreal
+        assert (self._sightings(bridge, "zztail"), self._sightings(bridge, "zzreal")) == (1, 0)
+        for _ in range(len("zzreal")):
+            bridge.pressSpecialKey("backspace")
+        bridge.pressSpecialKey("backspace")  # over the space after the tail
+        assert bridge._current_word == "zztail"
+        assert (self._sightings(bridge, "zztail"), self._sightings(bridge, "zzreal")) == (1, 0)
+
+    def test_a_word_learned_at_return_is_retracted(self, bridge: KeyboardBridge):
+        _type(bridge, "zzword")
+        bridge.pressSpecialKey("return")
+        assert self._sightings(bridge, "zzword") == 1
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzword"
+        assert self._sightings(bridge, "zzword") == 0
+
+    def test_a_tail_at_return_is_not(self, bridge: KeyboardBridge):
+        _type(bridge, "zzword ")
+        _type(bridge, "some")
+        bridge._reset_typing_context(keep_snippet_offer=True)
+        _type(bridge, "zzword")
+        bridge.pressSpecialKey("return")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzword"
+        assert self._sightings(bridge, "zzword") == 1
+
+    def test_a_pill_tapped_word_is_retracted_once(self, bridge: KeyboardBridge):
+        _type(bridge, "zzpil")
+        before = self._sightings(bridge, "zzpill")
+        bridge.pressPrediction("zzpill")
+        assert self._sightings(bridge, "zzpill") == before + 1
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzpill"
+        assert self._sightings(bridge, "zzpill") == before
+        for _ in range(len("zzpill")):
+            bridge.pressSpecialKey("backspace")
+        assert self._sightings(bridge, "zzpill") == before
