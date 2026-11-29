@@ -823,6 +823,7 @@ if sys.platform == "win32":
         _audio_verdict = False
         _win32_detector: Optional[_WindowsWin32Detector] = None
         _classified_hwnd = 0
+        _classified_focus_pid = 0
         _audio_name_hit = False
         _juce_scan_at = 0.0
 
@@ -856,7 +857,8 @@ if sys.platform == "win32":
             costs two cheap user32 calls per read; a name hit stays cached, any other verdict is
             re-scanned every ``_JUCE_RESCAN_S``. A new key (focus moving into or out of a
             plugin) re-classifies at once. Fails towards asking UIA, as before.  The window it
-            judged is left in ``_classified_hwnd`` for ``read_focus`` to check again.
+            judged and the focus owner's pid are left in ``_classified_hwnd`` and
+            ``_classified_focus_pid`` for ``read_focus`` to check again.
             """
             try:
                 user32 = ctypes.windll.user32
@@ -867,6 +869,7 @@ if sys.platform == "win32":
                 pid = wintypes.DWORD(0)
                 tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 focus_hwnd, focus_pid = self._focus_owner(user32, tid, int(hwnd), int(pid.value))
+                self._classified_focus_pid = focus_pid
                 key = (int(hwnd), int(pid.value), focus_pid)
                 now = _monotonic()
                 if key != self._audio_verdict_key:
@@ -892,6 +895,18 @@ if sys.platform == "win32":
                 return self._audio_verdict
             except Exception:
                 return False
+
+        def _foreground_or_focus_moved(self) -> bool:
+            """True when the foreground window or its focus owner is not what was classified."""
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if hwnd != self._classified_hwnd:
+                return True
+            pid = wintypes.DWORD(0)
+            tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return self._focus_owner(user32, tid, hwnd, int(pid.value))[1] != (
+                self._classified_focus_pid
+            )
 
         def check(self) -> bool:
             return self.read_focus()[1]
@@ -934,10 +949,12 @@ if sys.platform == "win32":
             # was taken, but GetFocusedElement answers for whatever has focus
             # when it runs.  If the foreground moved in between (an app being
             # activated, the moment a host comes to the front), skip this
-            # read; the next one classifies the new window.  Best effort: a
-            # switch in the few instructions left before the call still gets
-            # through.
-            if int(ctypes.windll.user32.GetForegroundWindow() or 0) != self._classified_hwnd:
+            # read; the next one classifies the new window.  The same goes for
+            # the focus owner: focus can move into an embedded plugin of
+            # another process while the host stays in front, and the scan
+            # above takes milliseconds.  Best effort: a move in the few
+            # instructions left before the call still gets through.
+            if self._foreground_or_focus_moved():
                 return None, False
 
             element = ctypes.c_void_p()

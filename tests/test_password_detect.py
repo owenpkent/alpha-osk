@@ -543,6 +543,7 @@ class TestUIAStaysOutOfAudioHosts:
             focus_hwnd=0,
             exes={},
             juce_pids=set(),
+            on_scan=None,
         )
         TestUIASkipsWhatCannotAnswer._foreground(monkeypatch, hung=False, pid=os.getpid() + 1)
         monkeypatch.setattr(ctypes.windll.user32, "GetForegroundWindow", lambda: state.hwnd)
@@ -569,6 +570,9 @@ class TestUIAStaysOutOfAudioHosts:
 
         def owns_juce(pid):
             state.scans += 1
+            if state.on_scan is not None:
+                hook, state.on_scan = state.on_scan, None
+                hook()
             return state.juce or pid in state.juce_pids
 
         monkeypatch.setattr(pd, "process_owns_juce_window", owns_juce)
@@ -683,6 +687,41 @@ class TestUIAStaysOutOfAudioHosts:
         det.read_focus()
         assert state.focused_calls == 1
         state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_focus_moving_into_a_plugin_during_the_scan_skips_that_read(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.juce_pids = {4000 + 0x9999}
+
+        def focus_moves_in():
+            state.focus_hwnd = 0x9999
+
+        state.on_scan = focus_moves_in
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+        assert det.read_focus() == (None, True)  # the next read takes the Win32 path
+        assert state.focused_calls == 0
+
+    def test_focus_that_does_not_move_is_asked_once_per_read(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.on_scan = lambda: None
+        det.read_focus()
+        assert state.focused_calls == 1
+        det.read_focus()
+        assert state.focused_calls == 2
+
+    def test_focus_moving_out_of_a_plugin_during_the_scan_skips_that_read(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        state.focus_hwnd = 0x9999
+
+        def focus_moves_out():
+            state.focus_hwnd = 0
+
+        state.on_scan = focus_moves_out
+        det.read_focus()
+        assert state.focused_calls == 0
         det.read_focus()
         assert state.focused_calls == 1
 
