@@ -224,7 +224,9 @@ trust a hash pasted from anywhere other than a file you fetched yourself.
 
 ### ydotool generations (Wayland)
 
-Two incompatible programs ship as `ydotool`, and neither has the `--key-down` / `--key-up` options an earlier version of this code used. `LinuxKeySynthesizer._ydotool_mode` runs `ydotool key --help` once on the first key and picks by whether the text contains `<keycode>:<pressed>`. If that probe cannot answer it assumes 1.x and asks again no sooner than 30 s later.
+Two incompatible programs ship as `ydotool`, and neither has the `--key-down` / `--key-up` options an earlier version of this code used. `LinuxKeySynthesizer._ydotool_mode` runs `ydotool key --help` once on the first key and has three outcomes: `<keycode>:<pressed>` means 1.x, 0.1.x's own usage sentence (`Each key sequence can be any number of modifiers`) means 0.1.x, and both are then remembered. Anything else (no output, a timeout, or the `failed to connect socket` error 1.x prints when `ydotoold` is not running yet) is unknown: that key is sent as 1.x, nothing is remembered, and the probe is asked again no sooner than 30 s later. So `ydotoold` may start after the keyboard.
+
+A modifier held through `hold_modifier` is remembered, and a chord presses and releases only the modifiers not already held (Ctrl+C with Ctrl held is just C), so a locked modifier survives a shortcut. A selection for a replacement is sent in groups of at most 100 Left taps (about 2.4 s each at 1.x's 12 ms per event), each pressing and releasing its own Shift; if one fails, Shift is released and the replacement is not typed.
 
 | | 1.x (`v1.0.4`) | 0.1.x (`v0.1.8`) |
 |---|---|---|

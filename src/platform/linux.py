@@ -51,7 +51,7 @@ import os
 import shutil
 import subprocess
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from .base import KeySynthesizerBase
 
@@ -143,10 +143,22 @@ _PER_EVENT_RAW_S = 0.02
 # one by the full timeout while the binary is wedged.
 _PROBE_RETRY_S = 30.0
 _PROBE_MARKER = "<keycode>:<pressed>"
-# ydotool 1.x connects to ydotoold's socket before it parses a subcommand, so
-# with no daemon ``key --help`` prints only this (v1.0.4 ``Client/ydotool.c``),
-# never the help. It says nothing about the generation.
-_PROBE_NO_DAEMON = "failed to connect socket"
+# 0.1.x's own marker: the sentence its ``key`` usage ends with (v0.1.8
+# Tools/Key/Key.cpp ShowHelp: "Each key sequence can be any number of modifiers
+# and keys, separated by plus (+)").  1.x never prints it, and neither does the
+# error 1.x's client prints when ydotoold is not running (v1.0.4
+# Client/ydotool.c: "failed to connect socket ..."; that connect happens
+# BEFORE `key --help` is dispatched, so the probe cannot tell 1.x from a
+# missing daemon by its own output).
+_PROBE_NAMED_MARKER = "Each key sequence can be any number of modifiers"
+
+# A selection is split into groups of this many Left taps, each its own
+# ``ydotool key`` call that presses and releases Shift itself.  At 1.x's
+# 12 ms per event (v1.0.4 Client/tool_key.c ``key_delay = 12``) a group is
+# 2 * 100 + 2 = 202 events, about 2.4 s, well inside its own deadline
+# (``_deadline(202, 0.02)`` = 5.04 s), so a kill can never come while Shift
+# is down except through a wedged tool, which the cleanup below covers.
+_SELECT_GROUP = 100
 
 # Linux input-event-codes (include/uapi/linux/input-event-codes.h), which is
 # what ydotool 1.x's ``key`` takes.  Keyed by the names the bridge sends
@@ -414,6 +426,9 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
     _ydotool_flavour: Optional[str] = None
     _probe_retry_at: float = 0.0
     _named_hold_warned: bool = False
+    # Modifiers this synthesizer holds at the OS (ydotool 1.x only).  Built
+    # lazily per instance by ``_held``.
+    _held_mods: Optional[Set[str]] = None
 
     def __init__(self) -> None:
         self._tool = self._detect_tool()
@@ -469,13 +484,15 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         read, and the exit status is ignored (0.1.x exits -1 after help).
 
         The first call runs on the UI thread, bounded by the normal
-        timeout, inside the first key press.  An answer is cached for good.
-        A probe that tells us nothing (the binary would not start, timed
-        out, printed nothing, or only 1.x's "no ydotoold" error, which it
-        prints instead of the help) assumes ``"raw"``, since 1.x is what
-        current distributions ship, but is NOT cached, in case the binary
-        was only briefly missing; it is retried no sooner than
-        ``_PROBE_RETRY_S`` later so a wedged tool does not stall every key.
+        timeout, inside the first key press.  Both generations are
+        recognised by a positive marker and then cached for good.  Anything
+        else (the binary would not start, timed out, printed nothing, or
+        printed a daemon error because the keyboard started before
+        ``ydotoold``, which 1.x's client checks before it dispatches
+        ``--help``) is "unknown": assume ``"raw"``, since 1.x is what
+        current distributions ship, but do NOT cache, and retry no sooner
+        than ``_PROBE_RETRY_S`` later so a wedged tool does not stall every
+        key.
         """
         if self._ydotool_flavour is not None:
             return self._ydotool_flavour
@@ -483,11 +500,14 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             return "raw"
         result = _run(["ydotool", "key", "--help"], capture=True)
         text = ((result.stdout or "") + (result.stderr or "")) if result else ""
-        if not text.strip() or (_PROBE_NO_DAEMON in text and _PROBE_MARKER not in text):
+        if _PROBE_MARKER in text:
+            self._ydotool_flavour = "raw"
+        elif _PROBE_NAMED_MARKER in text:
+            self._ydotool_flavour = "named"
+        else:
             self._probe_retry_at = _now() + _PROBE_RETRY_S
             _logger.warning("Could not tell which ydotool this is; assuming 1.x")
             return "raw"
-        self._ydotool_flavour = "raw" if _PROBE_MARKER in text else "named"
         _logger.info("ydotool generation: %s keys", self._ydotool_flavour)
         return self._ydotool_flavour
 
@@ -522,6 +542,16 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             return key_name.lower(), True
         return key_name, False
 
+    def _held(self) -> Set[str]:
+        """The modifiers we hold at the OS right now (raw ydotool only)."""
+        if self._held_mods is None:
+            self._held_mods = set()
+        return self._held_mods
+
+    @staticmethod
+    def _succeeded(result: "Optional[subprocess.CompletedProcess[str]]") -> bool:
+        return result is not None and result.returncode == 0
+
     def _ydotool_key_argv(
         self, key_name: str, modifiers: List[str], mode: str
     ) -> Optional[List[str]]:
@@ -540,9 +570,13 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             code = _YDOTOOL_KEYCODES.get(base)
             if code is None:
                 return None
-            events = [f"{_YDOTOOL_KEYCODES[m]}:1" for m in mods]
+            # A modifier we already hold is neither pressed nor released: the
+            # closing key-up would drop the lock the bridge still shows
+            # (the Windows synthesizer's _modifier_already_held, same intent).
+            wrap = [m for m in mods if m not in self._held()]
+            events = [f"{_YDOTOOL_KEYCODES[m]}:1" for m in wrap]
             events += [f"{code}:1", f"{code}:0"]
-            events += [f"{_YDOTOOL_KEYCODES[m]}:0" for m in reversed(mods)]
+            events += [f"{_YDOTOOL_KEYCODES[m]}:0" for m in reversed(wrap)]
             return ["ydotool", "key", *events]
         # Named mode: a character key goes out as itself, because the table
         # reads only a token's first character.
@@ -718,7 +752,8 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             )
             if argv is not None:
                 self._log_send(" ".join(argv))
-                _run(argv)
+                if self._succeeded(_run(argv)):
+                    self._held().add(key_name)
 
     def release_modifier(self, key_name: str) -> None:
         """Send a modifier key-up to release a held modifier.
@@ -743,6 +778,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             if argv is not None:
                 self._log_send(" ".join(argv))
                 _run(argv)
+                self._held().discard(mapped)
 
     def reset_modifier_state(self) -> None:
         """Release Ctrl/Alt/Shift/Super at the X server / Wayland compositor.
@@ -760,6 +796,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             argv = self._ydotool_modifier_argv(list(modifiers), False)
             if argv is not None:
                 _run(argv)
+                self._held().clear()
             return
         for mod in modifiers:
             _run(["xdotool", "keyup", mod])
@@ -778,6 +815,34 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         *modifiers, action_key = keys
         self.send_key(action_key, modifiers=modifiers if modifiers else None)
 
+    def _select_raw(self, count: int) -> bool:
+        """Shift+Left x *count* on ydotool 1.x, in bounded groups.
+
+        Each group is its own call that presses and releases Shift (unless
+        we already hold it, see ``_ydotool_key_argv``).  A group that
+        times out, will not start or exits non-zero gets a lone Shift-up so
+        the target is not left with Shift down, and ends the selection.
+        """
+        left = _YDOTOOL_KEYCODES["Left"]
+        shift = _YDOTOOL_KEYCODES["shift"]
+        owned = "shift" not in self._held()
+        remaining = count
+        while remaining > 0:
+            n = min(remaining, _SELECT_GROUP)
+            events = [f"{shift}:1"] if owned else []
+            events += [f"{left}:1", f"{left}:0"] * n
+            if owned:
+                events.append(f"{shift}:0")
+            result = _run(
+                ["ydotool", "key", *events], timeout=_deadline(len(events), _PER_EVENT_RAW_S)
+            )
+            if not self._succeeded(result):
+                if owned:
+                    _run(["ydotool", "key", f"{shift}:0"])
+                return False
+            remaining -= n
+        return True
+
     def replace_text(self, backspace_count: int, text: str) -> None:
         """Atomically select-and-replace *backspace_count* chars with *text*.
 
@@ -794,10 +859,13 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         is still race-free because `_run` blocks on each command.
 
         ydotool: neither generation has ``--key-down`` / ``--key-up``, so
-        the selection is again one ``key`` call.  On 1.x it lists Shift
-        down, N Left taps and Shift up as raw events; on 0.1.x it is N
-        ``shift+left`` chords.  Either way the shift is released inside the
-        same process.
+        the selection is ``key`` calls.  On 1.x each call (at most
+        ``_SELECT_GROUP`` taps) lists Shift down, the Left taps and Shift
+        up as raw events; on 0.1.x one call carries N ``shift+left``
+        chords.  Either way the shift is released inside the same process.
+
+        If a selection call fails the replacement is NOT typed: it would
+        land beside the old text rather than over it.
         """
         if not self._tool:
             return
@@ -808,22 +876,18 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         if self._tool == "xdotool":
             chords = ["shift+Left"] * backspace_count
             self._log_send(f"xdotool key shift+Left×{backspace_count} + type '{text}'")
-            _run(["xdotool", "key", "--clearmodifiers", *chords])
-        else:
-            mode = self._ydotool_mode()
-            left = _YDOTOOL_KEYCODES["Left"]
-            shift = _YDOTOOL_KEYCODES["shift"]
-            if mode == "raw":
-                events = [f"{shift}:1"]
-                events += [f"{left}:1", f"{left}:0"] * backspace_count
-                events.append(f"{shift}:0")
-                argv = ["ydotool", "key", *events]
-                timeout: Optional[float] = _deadline(len(events), _PER_EVENT_RAW_S)
-            else:
-                argv = ["ydotool", "key", *["shift+left"] * backspace_count]
-                timeout = None
+            selected = self._succeeded(_run(["xdotool", "key", "--clearmodifiers", *chords]))
+        elif self._ydotool_mode() == "raw":
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
-            _run(argv, timeout=timeout)
+            selected = self._select_raw(backspace_count)
+        else:
+            argv = ["ydotool", "key", *["shift+left"] * backspace_count]
+            self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
+            selected = self._succeeded(_run(argv))
+        if not selected:
+            # Typing now would insert beside the old text instead of over it.
+            _logger.error("Selecting the text to replace failed; replacement not typed")
+            return
         if text:
             argv, timeout_s = self._type_argv(text)
             _run(argv, timeout=timeout_s)

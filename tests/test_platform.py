@@ -151,6 +151,16 @@ class TestBaseSynthesizerInterface:
             assert hasattr(KeySynthesizerBase, method)
 
 
+def _recording_run(calls):
+    """A fake ``_run`` that records argv and reports a clean exit."""
+
+    def fake(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    return fake
+
+
 class TestLinuxReplaceText:
     """LinuxKeySynthesizer.replace_text() — atomic select-and-replace.
 
@@ -162,7 +172,7 @@ class TestLinuxReplaceText:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", _recording_run(calls))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
         # Pin the ydotool generation so no test runs the flavour probe.
@@ -230,7 +240,7 @@ class TestLinuxSendKeyPunctuationChord:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", _recording_run(calls))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
         # Pin the ydotool generation so no test runs the flavour probe.
@@ -295,7 +305,7 @@ class TestLinuxSuperNeverHeld:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", _recording_run(calls))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
         # Pin the ydotool generation so no test runs the flavour probe.
@@ -422,7 +432,7 @@ class TestLinuxSendText:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", _recording_run(calls))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
         # Pin the ydotool generation so no test runs the flavour probe.
@@ -815,7 +825,8 @@ class TestLinuxYdotoolFlavourProbe:
 
     def test_a_failed_probe_assumes_raw_and_is_not_cached(self, monkeypatch):
         synth, calls, clock = self._make(
-            monkeypatch, [None, self._out(stderr="Usage: key [--delay <ms>]", code=255)]
+            monkeypatch,
+            [None, self._out(stderr="Each key sequence can be any number of modifiers", code=255)],
         )
         synth.send_key("c")
         assert calls[1] == ["ydotool", "key", "46:1", "46:0"]
@@ -835,6 +846,229 @@ class TestLinuxYdotoolFlavourProbe:
         synth._tool = "xdotool"
         synth.send_key("c")
         assert calls == [["xdotool", "key", "--clearmodifiers", "c"]]
+
+
+class TestLinuxYdotoolProbeUnknownOutput:
+    """The probe must not cache a guess.
+
+    Regression: with the keyboard started before ``ydotoold``, 1.x's client
+    prints a connect error (v1.0.4 Client/ydotool.c, before it dispatches
+    ``key --help``).  That is non-empty output with neither marker, and it
+    used to be cached as 0.1.x for the whole session.
+    """
+
+    DAEMON_ERROR = (
+        "failed to connect socket `/run/user/1000/.ydotool_socket': No such file or directory\n"
+        "Please check if ydotoold is running.\n"
+    )
+    HELP_1X = TestLinuxYdotoolFlavourProbe.HELP_1X
+    # The sentence v0.1.8 Tools/Key/Key.cpp ShowHelp prints.
+    USAGE_01X = (
+        "Usage: key [--delay <ms>] [--key-delay <ms>] [--repeat <times>]\n"
+        "Each key sequence can be any number of modifiers and keys, separated by plus (+)\n"
+    )
+
+    def _make(self, monkeypatch, outcomes):
+        return TestLinuxYdotoolFlavourProbe()._make(monkeypatch, outcomes)
+
+    @staticmethod
+    def _out(stdout="", code=0):
+        return subprocess.CompletedProcess(["ydotool"], code, stdout=stdout, stderr="")
+
+    def test_a_daemon_error_is_not_cached_and_falls_back_to_raw(self, monkeypatch):
+        synth, calls, clock = self._make(
+            monkeypatch,
+            [self._out(self.DAEMON_ERROR, 2), self._out(self.HELP_1X)],
+        )
+        synth.send_key("Return")
+        assert calls == [["ydotool", "key", "--help"], ["ydotool", "key", "28:1", "28:0"]]
+        assert synth._ydotool_flavour is None
+
+    def test_unknown_output_inside_the_interval_does_not_probe_again(self, monkeypatch):
+        synth, calls, clock = self._make(monkeypatch, [self._out(self.DAEMON_ERROR, 2)])
+        synth.send_key("Return")
+        clock[0] += 5.0
+        synth.send_key("Return")
+        assert sum(c == ["ydotool", "key", "--help"] for c in calls) == 1
+
+    def test_after_the_interval_real_help_caches_raw(self, monkeypatch):
+        synth, calls, clock = self._make(
+            monkeypatch,
+            [self._out(self.DAEMON_ERROR, 2), self._out(self.HELP_1X)],
+        )
+        synth.send_key("Return")
+        clock[0] += 31.0
+        synth.send_key("Return")
+        synth.send_text("C:\\x")
+        assert calls[-2:] == [
+            ["ydotool", "key", "28:1", "28:0"],
+            ["ydotool", "type", "--escape=0", "--", "C:\\x"],
+        ]
+        assert synth._ydotool_flavour == "raw"
+        assert sum(c == ["ydotool", "key", "--help"] for c in calls) == 2
+
+    def test_real_zero_point_one_usage_is_cached_as_named(self, monkeypatch):
+        synth, calls, _ = self._make(monkeypatch, [self._out(self.USAGE_01X, 255)])
+        synth.send_key("Return")
+        assert calls == [["ydotool", "key", "--help"], ["ydotool", "key", "enter"]]
+        assert synth._ydotool_flavour == "named"
+
+
+class TestLinuxYdotoolHeldModifiersAreNotRewrapped:
+    """A chord must not release a modifier the synthesizer is holding.
+
+    Regression: with Ctrl locked (``hold_modifier`` sent ``29:1``), Ctrl+C
+    ended with ``29:0`` and dropped the lock the bridge still showed.
+    """
+
+    def _make(self, monkeypatch):
+        return _YdotoolFixture.make("raw", monkeypatch)
+
+    def test_ctrl_held_then_ctrl_c(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("ctrl")
+        synth.send_key("c", modifiers=["ctrl"])
+        synth.release_modifier("ctrl")
+        assert calls == [
+            ["ydotool", "key", "29:1"],
+            ["ydotool", "key", "46:1", "46:0"],
+            ["ydotool", "key", "29:0"],
+        ]
+
+    def test_only_the_modifier_not_held_is_wrapped(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("ctrl")
+        synth.send_key("c", modifiers=["ctrl", "shift"])
+        assert calls[-1] == ["ydotool", "key", "42:1", "46:1", "46:0", "42:0"]
+
+    def test_nothing_held_is_unchanged(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("c", modifiers=["ctrl", "shift"])
+        assert calls == [["ydotool", "key", "29:1", "42:1", "46:1", "46:0", "42:0", "29:0"]]
+
+    def test_an_implied_shift_is_skipped_when_shift_is_held(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("shift")
+        synth.send_key("?")
+        assert calls[-1] == ["ydotool", "key", "53:1", "53:0"]
+
+    def test_super_is_always_wrapped(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("ctrl")
+        synth.send_key("d", modifiers=["ctrl", "win"])
+        assert calls[-1] == ["ydotool", "key", "125:1", "32:1", "32:0", "125:0"]
+
+    def test_replace_text_skips_a_held_shift(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("shift")
+        synth.replace_text(2, "hi")
+        assert calls[1:] == [
+            ["ydotool", "key", "105:1", "105:0", "105:1", "105:0"],
+            ["ydotool", "type", "--escape=0", "--", "hi"],
+        ]
+
+    def test_reset_forgets_every_hold(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("ctrl")
+        synth.reset_modifier_state()
+        synth.send_key("c", modifiers=["ctrl"])
+        assert calls[-1] == ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]
+
+    def test_release_forgets_the_hold(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("ctrl")
+        synth.release_modifier("ctrl")
+        synth.send_key("c", modifiers=["ctrl"])
+        assert calls[-1] == ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]
+
+    def test_a_hold_that_failed_is_not_remembered(self, monkeypatch):
+        from src.platform import linux as linux_mod
+
+        calls: list[list[str]] = []
+        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
+        synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
+        synth._tool = "ydotool"
+        synth._ydotool_flavour = "raw"
+        synth.hold_modifier("ctrl")  # the fake returns None: the call failed
+        monkeypatch.setattr(linux_mod, "_run", _recording_run(calls))
+        synth.send_key("c", modifiers=["ctrl"])
+        assert calls[-1] == ["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]
+
+
+class TestLinuxSelectionGroupsAndFailure:
+    """A long selection is bounded, and a failed one types nothing.
+
+    Regression: ``replace_text(1300, "x")`` was one call of 2,602 events; at
+    1.x's 12 ms per event (v1.0.4 Client/tool_key.c) its Shift-up fell past
+    the 30 s cap, the client was killed with Shift down and the replacement
+    was typed over a half-made selection anyway.
+    """
+
+    @staticmethod
+    def _make(tool, flavour, monkeypatch, fail_on=None, result=None):
+        """Fake ``_run``: the *fail_on*-th ``key`` call (1-based) returns *result*."""
+        from src.platform import linux as linux_mod
+
+        calls: list[list[str]] = []
+        key_calls = [0]
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[1] == "key" and cmd[2:] != ["42:0"]:
+                key_calls[0] += 1
+                if key_calls[0] == fail_on:
+                    return result
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(linux_mod, "_run", fake_run)
+        synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
+        synth._tool = tool
+        synth._ydotool_flavour = flavour
+        return synth, calls
+
+    def test_a_short_replacement_is_one_selection_call_then_the_type_call(self, monkeypatch):
+        synth, calls = self._make("ydotool", "raw", monkeypatch)
+        synth.replace_text(2, "hi")
+        assert [c[1] for c in calls] == ["key", "type"]
+
+    def test_250_characters_select_in_three_bracketed_groups(self, monkeypatch):
+        synth, calls = self._make("ydotool", "raw", monkeypatch)
+        synth.replace_text(250, "x")
+        keys = [c for c in calls if c[1] == "key"]
+        assert [(len(c) - 4) // 2 for c in keys] == [100, 100, 50]
+        for c in keys:
+            assert c[2] == "42:1" and c[-1] == "42:0"
+        assert [c[1] for c in calls] == ["key", "key", "key", "type"]
+
+    def test_a_group_that_times_out_is_cleaned_up_and_nothing_is_typed(self, monkeypatch):
+        synth, calls = self._make("ydotool", "raw", monkeypatch, fail_on=2, result=None)
+        synth.replace_text(250, "x")
+        assert [c[1] for c in calls] == ["key", "key", "key"]
+        assert calls[-1] == ["ydotool", "key", "42:0"]
+
+    def test_a_nonzero_exit_is_cleaned_up_and_nothing_is_typed(self, monkeypatch):
+        bad = subprocess.CompletedProcess(["ydotool"], 1, stdout="", stderr="")
+        synth, calls = self._make("ydotool", "raw", monkeypatch, fail_on=1, result=bad)
+        synth.replace_text(5, "x")
+        assert [c[1] for c in calls] == ["key", "key"]
+        assert calls[-1] == ["ydotool", "key", "42:0"]
+
+    def test_no_shift_up_cleanup_when_shift_is_held_by_us(self, monkeypatch):
+        synth, calls = self._make("ydotool", "raw", monkeypatch, fail_on=2, result=None)
+        synth.hold_modifier("shift")
+        synth.replace_text(150, "x")
+        assert ["ydotool", "key", "42:0"] not in calls
+        assert all(c[1] != "type" for c in calls)
+
+    def test_failed_xdotool_selection_does_not_type(self, monkeypatch):
+        synth, calls = self._make("xdotool", None, monkeypatch, fail_on=1, result=None)
+        synth.replace_text(3, "hello")
+        assert [c[1] for c in calls] == ["key"]
+
+    def test_failed_named_selection_does_not_type(self, monkeypatch):
+        synth, calls = self._make("ydotool", "named", monkeypatch, fail_on=1, result=None)
+        synth.replace_text(3, "hello")
+        assert [c[1] for c in calls] == ["key"]
 
 
 class TestLinuxTypeTimeout:
@@ -1103,7 +1337,7 @@ class TestLinuxDiagnosticsNeverCarryTypedText:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", _recording_run(calls))
         synth = self._make_synth(None)
 
         with caplog.at_level(logging.INFO, logger="LinuxKeySynthesizer"):
