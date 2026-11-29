@@ -58,12 +58,21 @@ import ctypes
 import logging
 import os
 import sys
+import time
 from typing import Any, Callable, Optional, Protocol
 
 from .focus_probe import FocusProbe, FocusReading
-from .foreground_process import is_audio_host_exe, owning_exe_name
+from .foreground_process import is_audio_host_exe, owning_exe_name, process_owns_juce_window
 
 _logger = logging.getLogger("PasswordDetect")
+
+# A JUCE plugin can be loaded into a running host later, and can go away, so the window scan
+# for an unchanged foreground window is repeated this often.
+_JUCE_RESCAN_S = 2.0
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 class _Detector(Protocol):
@@ -814,12 +823,16 @@ if sys.platform == "win32":
         _audio_verdict = False
         _win32_detector: Optional[_WindowsWin32Detector] = None
         _classified_hwnd = 0
+        _audio_name_hit = False
+        _juce_scan_at = 0.0
 
         def _foreground_is_audio_host(self) -> bool:
-            """True when an audio plugin host is the foreground app.
+            """True when a JUCE plugin may be loaded in the foreground app.
 
-            The verdict is cached per ``(hwnd, pid)`` so a steady foreground costs one
-            ``GetWindowThreadProcessId`` per read, not an ``OpenProcess``. Fails towards
+            That is a known audio host by exe name, or any process that owns a JUCE window
+            (``process_owns_juce_window``). The exe lookup runs once per ``(hwnd, pid)``, so a
+            steady foreground costs one ``GetWindowThreadProcessId`` per read; a name hit stays
+            cached, any other verdict is re-scanned every ``_JUCE_RESCAN_S``. Fails towards
             asking UIA, as before.  The window it judged is left in
             ``_classified_hwnd`` for ``read_focus`` to check again.
             """
@@ -832,11 +845,21 @@ if sys.platform == "win32":
                 pid = wintypes.DWORD(0)
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 key = (int(hwnd), int(pid.value))
+                now = _monotonic()
                 if key != self._audio_verdict_key:
-                    verdict = is_audio_host_exe(owning_exe_name(hwnd))
-                    if verdict != self._audio_verdict:
-                        _logger.debug("UIA audio-host verdict is now %s", verdict)
+                    self._audio_name_hit = is_audio_host_exe(owning_exe_name(hwnd))
                     self._audio_verdict_key = key
+                    rescan = not self._audio_name_hit
+                elif self._audio_name_hit:
+                    return True
+                else:
+                    rescan = now - self._juce_scan_at >= _JUCE_RESCAN_S
+                verdict = True if self._audio_name_hit else self._audio_verdict
+                if rescan:
+                    verdict = process_owns_juce_window(key[1])
+                    self._juce_scan_at = now
+                if verdict != self._audio_verdict:
+                    _logger.debug("UIA audio-host verdict is now %s", verdict)
                     self._audio_verdict = verdict
                 return self._audio_verdict
             except Exception:
@@ -872,8 +895,9 @@ if sys.platform == "win32":
             if self._foreground_unreachable():
                 return None, False
             if self._foreground_is_audio_host():
-                # No UIA call at all: a reconnecting client deadlocks a host whose
-                # JUCE plugin disconnects providers (docs/research/UIA_DISCONNECT_DEADLOCK.md).
+                # No UIA call at all while a JUCE plugin may be in this process (listed
+                # exe, or it owns a JUCE window): a reconnecting client deadlocks a host
+                # whose plugin disconnects providers (docs/research/UIA_DISCONNECT_DEADLOCK.md).
                 # The Win32 check has no UIA channel; no token means no focus reset here.
                 if self._win32_detector is None:
                     self._win32_detector = _WindowsWin32Detector()

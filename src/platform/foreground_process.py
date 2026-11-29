@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Any, Iterable, Optional
 
 # Audio plugin hosts. Matched by exe basename like ``_COMPAT_PROCESS_NAMES`` and
 # ``_GAME_PROCESS_NAMES`` in ``keyboard_bridge``, never by window class or title.
@@ -90,3 +90,103 @@ def owning_exe_name(hwnd: int) -> Optional[str]:
     except (OSError, AttributeError):
         pass
     return None
+
+
+# JUCE names every window class it registers "JUCE_" plus hex digits (6.1 to 9.0 checked): the
+# component windows and the hidden top-level message window each JUCE module instance creates.
+# A plugin editor embedded in a host is a child window of the host's window with such a class.
+JUCE_WINDOW_CLASS_PREFIX = "JUCE_"
+
+
+def is_juce_class(class_name: str) -> bool:
+    return class_name.startswith(JUCE_WINDOW_CLASS_PREFIX)
+
+
+def owns_juce_window(windows: Iterable[tuple[int, str]], pid: int) -> bool:
+    """True when any ``(owner pid, class name)`` pair is a JUCE window of ``pid``."""
+    if not pid:
+        return False
+    return any(owner == pid and is_juce_class(name) for owner, name in windows)
+
+
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+class _JuceScanner:
+    """Walks top-level windows, then the children of ``pid``'s, for a JUCE class.
+
+    Pure user32: no handle to the target process is opened (anti-cheat software objects to
+    that). The private ``WinDLL``, the callback type and both thunks are built once and kept
+    (ctypes never frees them, and this runs on a polled path). One scan at a time: it is only
+    called from the focus probe thread, and the scan state lives on the instance.
+    """
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32: Any = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)  # type: ignore[attr-defined,unused-ignore]
+        user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+        user32.EnumWindows.restype = wintypes.BOOL
+        user32.EnumChildWindows.argtypes = [wintypes.HWND, enum_proc, wintypes.LPARAM]
+        user32.EnumChildWindows.restype = wintypes.BOOL
+        user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        self._user32 = user32
+        self._pid_out = wintypes.DWORD(0)
+        self._pid_ref = ctypes.byref(self._pid_out)
+        self._buf = ctypes.create_unicode_buffer(256)
+        self._target = 0
+        self._found = False
+        self._top = enum_proc(self._on_top)
+        self._child = enum_proc(self._on_child)
+
+    def _is_juce(self, hwnd: int) -> bool:
+        return self._user32.GetClassNameW(hwnd, self._buf, 256) > 0 and is_juce_class(
+            self._buf.value
+        )
+
+    def _on_child(self, hwnd: int, _lparam: int) -> bool:
+        if self._is_juce(hwnd):
+            self._found = True
+            return False
+        return True
+
+    def _on_top(self, hwnd: int, _lparam: int) -> bool:
+        self._user32.GetWindowThreadProcessId(hwnd, self._pid_ref)
+        if self._pid_out.value != self._target:
+            return True
+        if self._is_juce(hwnd):
+            self._found = True
+        else:
+            self._user32.EnumChildWindows(hwnd, self._child, 0)
+        return not self._found
+
+    def scan(self, pid: int) -> bool:
+        self._target = pid
+        self._found = False
+        self._user32.EnumWindows(self._top, 0)
+        return self._found
+
+
+_scanner: Optional[_JuceScanner] = None
+
+
+def process_owns_juce_window(pid: int) -> bool:
+    """True when ``pid`` owns a JUCE window, top-level or a child of one of its own.
+
+    False off Windows, for pid 0 and on any failure (fail towards today's behaviour).
+    """
+    global _scanner
+    if not pid or not _is_windows():
+        return False
+    try:
+        if _scanner is None:
+            _scanner = _JuceScanner()
+        return _scanner.scan(pid)
+    except Exception:
+        return False

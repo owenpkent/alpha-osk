@@ -524,8 +524,17 @@ class TestUIAStaysOutOfAudioHosts:
     """With an audio plugin host in front the probe makes no UIA call at all."""
 
     @staticmethod
-    def _setup(monkeypatch, *, exe: str, win32_says: bool = False, hwnd: int = 0x1234):
-        state = types.SimpleNamespace(hwnd=hwnd, exe=exe, exe_lookups=0, focused_calls=0)
+    def _setup(
+        monkeypatch,
+        *,
+        exe: str,
+        win32_says: bool = False,
+        hwnd: int = 0x1234,
+        juce: bool = False,
+    ):
+        state = types.SimpleNamespace(
+            hwnd=hwnd, exe=exe, exe_lookups=0, focused_calls=0, juce=juce, scans=0, now=100.0
+        )
         TestUIASkipsWhatCannotAnswer._foreground(monkeypatch, hung=False, pid=os.getpid() + 1)
         monkeypatch.setattr(ctypes.windll.user32, "GetForegroundWindow", lambda: state.hwnd)
 
@@ -540,6 +549,13 @@ class TestUIAStaysOutOfAudioHosts:
             return state.exe
 
         monkeypatch.setattr(pd, "owning_exe_name", lookup)
+
+        def owns_juce(_pid):
+            state.scans += 1
+            return state.juce
+
+        monkeypatch.setattr(pd, "process_owns_juce_window", owns_juce)
+        monkeypatch.setattr(pd, "_monotonic", lambda: state.now)
 
         def vtable_func(_obj, index, *_sig):
             if index == 8:  # GetFocusedElement
@@ -574,6 +590,51 @@ class TestUIAStaysOutOfAudioHosts:
         det.read_focus()
         assert state.focused_calls == 1
         assert det.check() is False  # the Win32 answer is not used here
+
+    def test_an_unlisted_exe_with_a_juce_window_is_never_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", juce=True, win32_says=True)
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+
+    def test_an_unlisted_exe_without_one_is_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", juce=False)
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_the_scan_is_not_repeated_within_the_rescan_interval(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        det.read_focus()
+        state.now += pd._JUCE_RESCAN_S - 0.1
+        det.read_focus()
+        assert state.scans == 1
+        state.now += 0.2
+        det.read_focus()
+        assert state.scans == 2
+
+    def test_a_plugin_loaded_later_is_noticed_at_the_next_rescan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        det.read_focus()
+        assert state.focused_calls == 1
+        state.juce = True
+        state.now += pd._JUCE_RESCAN_S + 0.1
+        det.read_focus()
+        assert state.focused_calls == 1  # not asked again
+
+    def test_a_plugin_that_goes_away_is_noticed_at_the_next_rescan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", juce=True)
+        det.read_focus()
+        assert state.focused_calls == 0
+        state.juce = False
+        state.now += pd._JUCE_RESCAN_S + 0.1
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_listed_exe_never_triggers_the_scan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        for _ in range(3):
+            state.now += 10
+            det.read_focus()
+        assert state.scans == 0
 
     def test_the_exe_is_looked_up_once_per_foreground_window(self, monkeypatch):
         det, state = self._setup(monkeypatch, exe="reaper.exe")
