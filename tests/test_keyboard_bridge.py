@@ -5932,13 +5932,18 @@ class TestImportRescuesUnsavedLearning:
         assert "zzqfreshlearned" in model["user_vocab"]
 
 
-def _screen(bridge: KeyboardBridge) -> str:
+def _screen(bridge: KeyboardBridge, *, word_chars: str = "") -> str:
     """What the target app would show, replayed from the synthesizer's call log.
 
     The bridge's own buffers are what the tests below check, so the replay
-    reads only what reached the OS: text, BackSpace, a Ctrl+BackSpace (which
-    deletes the word before the caret, as every editor does) and
+    reads only what reached the OS: text, BackSpace, Ctrl+BackSpace and
     ``replace_text``.  Chords it does not model (Ctrl+A) leave the text alone.
+
+    Ctrl+BackSpace follows the *target's* idea of a word, which is not the
+    bridge's: the default here is a Qt text field, which stops at an
+    apostrophe (``don't`` loses only its ``t``).  ``word_chars`` names extra
+    characters a more generous editor deletes through.  Ctrl+Shift+BackSpace
+    does nothing, as in a Qt ``QPlainTextEdit``.
     """
     screen = ""
     for name, args, kwargs in bridge._synth.mock_calls:
@@ -5949,10 +5954,12 @@ def _screen(bridge: KeyboardBridge) -> str:
         elif name == "send_key":
             key = args[0]
             mods = kwargs.get("modifiers") or []
-            if key == "BackSpace" and "ctrl" in mods:
+            if key == "BackSpace" and "ctrl" in mods and "shift" in mods:
+                pass
+            elif key == "BackSpace" and "ctrl" in mods:
                 stripped = screen.rstrip(" ")
                 n = len(stripped)
-                while n and (stripped[n - 1].isalnum() or stripped[n - 1] in "'_"):
+                while n and (stripped[n - 1].isalnum() or stripped[n - 1] in word_chars):
                     n -= 1
                 screen = screen[:n]
             elif key == "BackSpace" and set(mods) <= {"shift"}:
@@ -5960,6 +5967,136 @@ def _screen(bridge: KeyboardBridge) -> str:
             elif key == "space" and not mods:
                 screen += " "
     return screen
+
+
+class TestCtrlBackspaceOnlyTrustsAPlainWord:
+    """The target decides what Ctrl+Backspace deletes; the bridge may only guess.
+
+    For a run of letters and digits every editor deletes that run.  For
+    anything else the editors disagree, and a wrong guess leaves the
+    preceding word as editable context, which the next pill then overwrites.
+    """
+
+    def test_a_contraction_resets_instead_of_guessing(self, bridge: KeyboardBridge):
+        # A Qt field turns "important don't" into "important don'".  Tracking
+        # "important " as context made a pill tapped after one more Backspace
+        # eat nine characters of "important" in Compatibility Mode.
+        bridge.setCompatMode(True)
+        _type(bridge, "important don't")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "important don'"
+        assert bridge._current_word == ""
+        assert bridge._context_buffer == ""
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "important don"
+        bridge.pressPrediction("important")
+        # Whatever the pill adds, nothing already on screen was taken.
+        assert _screen(bridge).startswith("important don")
+
+    def test_an_underscore_word_resets_too(self, bridge: KeyboardBridge):
+        _type(bridge, "call snake_ca")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == ""
+        assert bridge._context_buffer == ""
+
+    def test_a_plain_word_is_still_followed_exactly(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "work "
+        assert bridge._context_buffer == "work "
+
+    def test_the_rest_of_an_email_address_survives(self, bridge: KeyboardBridge):
+        # "office@g" leaves "office@".  Dropping the whole run lost the
+        # domain suggestions, and the next dot then got an auto-space:
+        # "office@example. com".
+        _type(bridge, "office@g")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "office@"
+        assert bridge._raw_token == "office@"
+        assert bridge._current_word == ""
+        _type(bridge, "example.com")
+        assert _screen(bridge) == "office@example.com"
+
+    def test_ctrl_shift_backspace_is_another_command(self, bridge: KeyboardBridge):
+        # A Qt QPlainTextEdit leaves the text alone.  Treating it as
+        # Ctrl+Backspace kept "work " as context while "hi" was still there.
+        bridge.setCompatMode(True)
+        _type(bridge, "work hi")
+        bridge.toggleCtrl()
+        bridge.toggleShift()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "work hi"
+        assert bridge._current_word == ""
+        assert bridge._context_buffer == ""
+        bridge.pressSpecialKey("backspace")
+        bridge.pressPrediction("work")
+        assert _screen(bridge).startswith("work h")
+
+
+class TestARepeatedShortcutKeepsTheWordInterrupted:
+    """Two shortcuts in a row inside a word must not let its tail be learned."""
+
+    def test_the_tail_after_two_shortcuts_is_not_learned(self, bridge: KeyboardBridge):
+        ngram = bridge._predictor._ngram
+        for _ in range(3):
+            _type(bridge, "docu")
+            for _ in range(2):
+                bridge.toggleCtrl()
+                bridge.pressKey("s")
+            _type(bridge, "mentation ")
+        assert "mentation" not in ngram.user_vocab
+        assert ngram._candidate_counts.get("mentation", 0) == 0
+        assert bridge._analytics._word_freq.get("mentation", 0) == 0
+
+    def test_a_whole_word_after_a_shortcut_between_words_is_learned(self, bridge: KeyboardBridge):
+        ngram = bridge._predictor._ngram
+        for _ in range(3):
+            _type(bridge, "docu ")
+            bridge.toggleCtrl()
+            bridge.pressKey("s")
+            _type(bridge, "zzmentation ")
+        assert "zzmentation" in ngram.user_vocab
+
+
+class TestBackspaceOnlyRetractsWhatWasCounted:
+    """Backspacing into a word undoes its sighting only if this typing made one."""
+
+    @staticmethod
+    def _sightings(bridge: KeyboardBridge, word: str) -> int:
+        ngram = bridge._predictor._ngram
+        return ngram.user_vocab.get(word, 0) + ngram._candidate_counts.get(word, 0)
+
+    def test_a_hyphen_never_counted_the_word_so_removing_it_retracts_nothing(
+        self, bridge: KeyboardBridge
+    ):
+        _type(bridge, "zzthing ")  # one real sighting
+        assert self._sightings(bridge, "zzthing") == 1
+        _type(bridge, "folder/zzthing-")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzthing"
+        assert self._sightings(bridge, "zzthing") == 1
+
+    def test_a_cut_off_tail_was_never_counted_either(self, bridge: KeyboardBridge):
+        _type(bridge, "zzthing ")
+        assert self._sightings(bridge, "zzthing") == 1
+        _type(bridge, "some")
+        bridge._reset_typing_context(keep_snippet_offer=True)  # the caret did not move
+        _type(bridge, "zzthing.")
+        bridge.pressSpecialKey("backspace")  # the auto-space
+        bridge.pressSpecialKey("backspace")  # the full stop
+        assert bridge._current_word == "zzthing"
+        assert self._sightings(bridge, "zzthing") == 1
+
+    def test_a_word_a_space_did_count_is_still_retracted(self, bridge: KeyboardBridge):
+        _type(bridge, "zzthing ")
+        assert self._sightings(bridge, "zzthing") == 1
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzthing"
+        assert self._sightings(bridge, "zzthing") == 0
 
 
 class TestCtrlBackspaceClearsTheWord:

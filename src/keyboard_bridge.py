@@ -2095,8 +2095,10 @@ class KeyboardBridge(QObject):
                 # `_context_buffer` as it does for a comma; leaving it out made
                 # Backspace over "hello." rebuild an empty word.
                 word_before = self._current_word[:-1]
-                if not self._take_lost_prefix():
+                lost = self._take_lost_prefix()
+                if not lost:
                     sentence += self._current_word
+                self._last_boundary_learned = not lost
                 if sentence.strip():
                     new_words = self._predictor.learn(sentence.strip())
                     if new_words:
@@ -2260,8 +2262,18 @@ class KeyboardBridge(QObject):
         return self._ctrl_active or self._alt_active or self._win_active
 
     def _reset_after_unseen_edit(self) -> None:
-        """Drop the typing context after a keystroke whose effect on the text is unknown."""
+        """Drop the typing context after a keystroke whose effect on the text is unknown.
+
+        A lost-prefix marker that is already set survives.  The reset
+        derives it from the word in progress, and a second shortcut with
+        nothing typed in between (Ctrl+S twice inside "documentation") has
+        no word in progress: clearing the marker there let "mentation" be
+        learned as a word.  The caret has not been seen to move, so the
+        cut-off opening is still what precedes it.
+        """
+        lost = self._word_prefix_lost
         self._reset_typing_context(keep_snippet_offer=True)
+        self._word_prefix_lost = self._word_prefix_lost or lost
         self._update_layer()
 
     @Slot(str)
@@ -2338,7 +2350,11 @@ class KeyboardBridge(QObject):
         # Read before anything releases the sticky modifiers: the branches
         # below decide what the keystroke did to the text from these.
         chord = self._chord_held()
-        ctrl_only = self._ctrl_active and not self._alt_active and not self._win_active
+        # Shift counts here: Ctrl+Shift+Backspace is a different command
+        # (some editors delete to the start of the line, some do nothing).
+        ctrl_only = self._ctrl_active and not (
+            self._alt_active or self._win_active or self._shift_active
+        )
 
         if not autocorrected:
             # A programmed function key runs its action *instead of*
@@ -2364,22 +2380,32 @@ class KeyboardBridge(QObject):
             self._reset_after_unseen_edit()
         elif key_name == "backspace" and chord:
             self._analytics.record_backspace()
-            if ctrl_only and self._current_word:
-                # Ctrl+Backspace deletes the word before the caret, and the
-                # word being typed is exactly that.  What precedes it is
-                # untouched, so `_context_buffer` stays.  Not marked as a
+            word = self._current_word
+            if ctrl_only and word and word.isalnum():
+                # Ctrl+Backspace deletes back to where the target app thinks
+                # the word starts.  For a run of letters and digits that is
+                # the word being typed, in every editor tried.  What precedes
+                # it is untouched, so `_context_buffer` stays, and so does the
+                # rest of the run it belongs to: "office@g" leaves "office@",
+                # which must go on offering its domains.  Not marked as a
                 # lost prefix: the word is gone, not cut, so the next one is
                 # whole.  Not unlearned either: it was never completed.
                 self._current_word = ""
                 self._word_offsets = []
-                self._raw_token = ""
+                token = self._raw_token
+                self._raw_token = token[: -len(word)] if token.endswith(word) else ""
                 self._learned_raw_token = ""
                 self._word_prefix_lost = False
                 self._word_typed_under_caps_lock = False
                 self._refresh_prediction_bar()
             else:
-                # Between words, or with Alt/Win involved, what was deleted
-                # is unknown.
+                # Anything else is a guess.  A word with an apostrophe or an
+                # underscore is cut differently by different editors ("don't"
+                # loses only its "t" in a Qt field), between words the app
+                # takes the previous word and its spacing its own way, and
+                # with Shift, Alt or Win it is another command altogether.
+                # Guessing wrong keeps the wrong text as editable context,
+                # and the next pill then overwrites part of it.
                 self._reset_after_unseen_edit()
         elif key_name == "space":
             # Word completed - learn it and add to sentence
@@ -2393,7 +2419,9 @@ class KeyboardBridge(QObject):
                 self._context_buffer += self._current_word + " "
                 if len(self._context_buffer) > 200:
                     self._context_buffer = self._context_buffer[-200:]
+                self._last_boundary_learned = False
             elif self._current_word:
+                self._last_boundary_learned = True
                 self._add_debug_log(f'Word completed: "{self._current_word}"')
                 # Auto-rehabilitate blacklisted words typed repeatedly
                 rehabilitated = self._predictor.record_typed_word(self._current_word)
@@ -2458,6 +2486,7 @@ class KeyboardBridge(QObject):
                 # after the user wipes the screen, and the next prediction
                 # fires with sentence_start=True (capitalized candidates)
                 # on what looks like an empty document.
+                removed = self._context_buffer[-1]
                 self._context_buffer = self._context_buffer[:-1]
                 # If the new tail is mid-word (no trailing whitespace),
                 # the user has just backspaced *into* a previously-
@@ -2469,7 +2498,7 @@ class KeyboardBridge(QObject):
                 # "no current word" branch and typed the FULL word
                 # alongside the on-screen partial, producing
                 # "backspacbackspaces"-style duplicates.
-                self._rehydrate_current_word_from_context()
+                self._rehydrate_current_word_from_context(removed)
                 # Same choice as the branch above, and it belongs here
                 # just as much: after any "-", ".", "/", "(" or "@" the
                 # current word is empty, so "555-" then Backspace lands
@@ -4236,8 +4265,21 @@ class KeyboardBridge(QObject):
         self._learned_raw_token = token
         self._predictor.learn_token(token)
 
-    def _rehydrate_current_word_from_context(self) -> None:
+    # Class-level default so a bridge built without __init__ still answers.
+    # False only straight after a Space or sentence mark that deliberately
+    # learned nothing (a tail whose opening a reset cut away).
+    _last_boundary_learned = True
+
+    def _rehydrate_current_word_from_context(self, removed: str = " ") -> None:
         """Move a mid-edit partial word from context back into _current_word.
+
+        ``removed`` is the character Backspace has just taken off the
+        buffer.  It decides whether this occurrence of the word was ever
+        handed to the learner: only a Space or a sentence mark does that,
+        and not when the word was a cut-off tail.  A hyphen, a slash or a
+        comma commits nothing, so retracting a sighting there subtracted
+        one the user had earned somewhere else.
+
 
         When Backspace pops a whitespace char off ``_context_buffer``,
         the user has backspaced into a previously-completed word.  The
@@ -4273,7 +4315,13 @@ class KeyboardBridge(QObject):
             start -= 1
         self._current_word = self._context_buffer[start:]
         self._context_buffer = self._context_buffer[:start]
-        if self._current_word and not self._privacy_mode:
+        if not self._current_word:
+            return
+        learned = removed in (" ", ".", "!", "?") and self._last_boundary_learned
+        # Spent on the word it described; boundaries further back are taken
+        # to have learned, as they always were.
+        self._last_boundary_learned = True
+        if learned and not self._privacy_mode:
             self._predictor.unlearn_word(self._current_word)
 
     def _display_cased(self, predictions: List[str]) -> List[str]:
