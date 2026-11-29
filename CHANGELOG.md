@@ -12,6 +12,11 @@ All notable changes to Alpha-OSK are documented in this file.
 - **The first words you say are no longer lost.** Speech spoken while dictation was still connecting was dropped, so every run lost its first moment. It is now held and sent as soon as the connection is up (and discarded if you turn on privacy mode first).
 - **A dictation the speech service never answers now says so.** With History off, a run that timed out with nothing transcribed went back to idle without a word. It now shows the message. A short stop after a long wait to connect also gets time to finish.
 - **A dropped connection no longer discards your recording.** If the speech service hung up in the middle of a run, a recording with no finished text was thrown away without a word. It is now saved in History with a message, and any finished text is typed as if you had stopped.
+- **Ctrl+Backspace no longer confuses the suggestions.** It deletes the whole word you were typing, but the keyboard thought only one letter had gone, so a suggestion tapped next typed the wrong ending. The word in progress is now dropped, and a Ctrl, Alt or Win shortcut with Backspace anywhere else makes the keyboard forget what came before, as moving the caret does.
+- **Shortcuts such as Ctrl+A no longer leave a stale word behind.** Any Ctrl, Alt or Win shortcut on a letter key, and any shortcut you programmed on a function key, now makes the keyboard forget the word in progress. Before, a suggestion tapped after Ctrl+A typed only the end of the word over your selection.
+- **Ctrl+Space is sent as Ctrl+Space.** With auto-correct on, it used to correct the last word and never reach the app.
+- **Backspacing into a word after a slash, hyphen or at sign keeps the first part.** After `folder/hel`, a space and a Backspace, tapping a suggestion replaced the whole `folder/hel`. Only `hel` is replaced now.
+- **Backspacing over a full stop works on the right word.** After `hello.`, backspacing the full stop and typing a letter left the keyboard unaware of `hello`, so a suggestion was typed straight after it.
 
 ## [2.0.0] (2026-11-20)
 

@@ -584,6 +584,19 @@ _MAX_RAW_TOKEN_LEN = 128
 # the run we can follow exactly, by popping a character.
 _TOKEN_BREAKING_KEYS = _NAV_KEYS | frozenset({"tab", "escape", "delete"})
 
+
+def _is_word_char(ch: str) -> bool:
+    """Whether *ch* belongs inside a word the prediction bar completes.
+
+    The one predicate for both directions: ``_press_char`` splits typed text
+    on it and ``_rehydrate_current_word_from_context`` splits the buffer back
+    with it, so a word rebuilt after a Backspace is the word typing would have
+    built.  Letters and digits (accented and non-Latin included), the
+    apostrophe of a contraction and the underscore of an identifier.
+    """
+    return ch.isalnum() or ch in ("'", "_")
+
+
 # Ctrl chords an edit field handles itself, letter -> the name emitted on
 # ``editSpecialPressed``.  Deliberately the clipboard set and undo, and
 # nothing that would need to reach the OS: a chord in edit mode is for the
@@ -1997,6 +2010,12 @@ class KeyboardBridge(QObject):
             # right-click-locked (held down until the user releases it) —
             # locked lets Ctrl+C, Ctrl+V, ... fire without re-tapping.
             self._release_sticky_modifiers()
+            # ...but it can have changed the text in any way (Ctrl+A selects
+            # the word being typed, Ctrl+Z undoes it), so the buffers no
+            # longer describe what is before the caret.  No allow-list of
+            # harmless chords: a needless reset costs one word of
+            # prediction, a missed one makes a pill tap corrupt text.
+            self._reset_after_unseen_edit()
             return
         else:
             # A literal key types exactly the glyph on its cap, so a Shift
@@ -2072,6 +2091,10 @@ class KeyboardBridge(QObject):
                 # without joining it: it is a tail, not a word.  See
                 # _take_lost_prefix.
                 sentence = self._sentence_buffer
+                # The word before the mark is on screen, so it belongs in
+                # `_context_buffer` as it does for a comma; leaving it out made
+                # Backspace over "hello." rebuild an empty word.
+                word_before = self._current_word[:-1]
                 if not self._take_lost_prefix():
                     sentence += self._current_word
                 if sentence.strip():
@@ -2104,7 +2127,7 @@ class KeyboardBridge(QObject):
                 # prefix that isn't there.  The auto-space-off path is
                 # deliberately left alone (it has always recorded the
                 # boundary even without sending a space).
-                self._context_buffer += char if suppressed else char + " "
+                self._context_buffer += word_before + (char if suppressed else char + " ")
                 # Auto-capitalize next letter — but not mid-token, or
                 # "example.com" comes out "example.Com".
                 if self._auto_capitalize_after_punctuation and not suppressed:
@@ -2171,7 +2194,7 @@ class KeyboardBridge(QObject):
             # and digits (including accented and non-Latin ones, which are
             # real word content), the apostrophe (contractions like "don't"
             # are single tokens) and the underscore (snake_case identifiers).
-            elif not (char.isalnum() or char in ("'", "_")):
+            elif not _is_word_char(char):
                 word_before = self._current_word[:-1]
                 # Mirror but do not learn a fragment, same rule as the
                 # comma branch above.  See _take_lost_prefix.
@@ -2232,6 +2255,15 @@ class KeyboardBridge(QObject):
         """
         self._release_sticky_modifiers(("ctrl", "alt", "win"))
 
+    def _chord_held(self) -> bool:
+        """Whether Ctrl, Alt or Win is down.  Shift alone is casing, not a chord."""
+        return self._ctrl_active or self._alt_active or self._win_active
+
+    def _reset_after_unseen_edit(self) -> None:
+        """Drop the typing context after a keystroke whose effect on the text is unknown."""
+        self._reset_typing_context(keep_snippet_offer=True)
+        self._update_layer()
+
     @Slot(str)
     def pressSpecialKey(self, key_name: str) -> None:
         """Called from QML for special keys (Backspace, Return, etc.)."""
@@ -2270,6 +2302,9 @@ class KeyboardBridge(QObject):
             and self._current_word
             and not self._privacy_mode
             and self._autocorrect_enabled
+            # Ctrl+Space is a command (IME switch, completion popup), not a
+            # space: correcting here would swallow it.  Shift+Space still is one.
+            and not self._chord_held()
         ):
             correction = self._predictor.check_autocorrect(
                 self._current_word,
@@ -2300,6 +2335,11 @@ class KeyboardBridge(QObject):
                 self._current_word = cased
                 autocorrected = True
 
+        # Read before anything releases the sticky modifiers: the branches
+        # below decide what the keystroke did to the text from these.
+        chord = self._chord_held()
+        ctrl_only = self._ctrl_active and not self._alt_active and not self._win_active
+
         if not autocorrected:
             # A programmed function key runs its action *instead of*
             # sending itself.  The dispatch sits here rather than at the
@@ -2317,6 +2357,30 @@ class KeyboardBridge(QObject):
         # Privacy mode — send the key but don't track context or learn
         if self._privacy_mode:
             pass
+        elif key_name == "space" and chord:
+            # Ctrl/Alt/Win+Space is not a space (IME switch, completion
+            # popup): the word was not completed and the caret may have gone
+            # anywhere, so learn nothing and start over.
+            self._reset_after_unseen_edit()
+        elif key_name == "backspace" and chord:
+            self._analytics.record_backspace()
+            if ctrl_only and self._current_word:
+                # Ctrl+Backspace deletes the word before the caret, and the
+                # word being typed is exactly that.  What precedes it is
+                # untouched, so `_context_buffer` stays.  Not marked as a
+                # lost prefix: the word is gone, not cut, so the next one is
+                # whole.  Not unlearned either: it was never completed.
+                self._current_word = ""
+                self._word_offsets = []
+                self._raw_token = ""
+                self._learned_raw_token = ""
+                self._word_prefix_lost = False
+                self._word_typed_under_caps_lock = False
+                self._refresh_prediction_bar()
+            else:
+                # Between words, or with Alt/Win involved, what was deleted
+                # is unknown.
+                self._reset_after_unseen_edit()
         elif key_name == "space":
             # Word completed - learn it and add to sentence
             lost_prefix = self._take_lost_prefix()
@@ -3586,6 +3650,9 @@ class KeyboardBridge(QObject):
             hold_seconds=self._key_hold_seconds(),
             extra_modifiers=modifiers,
         )
+        # A programmed chord (Ctrl+A, Ctrl+Backspace, ...) can do anything
+        # to the text before the caret, like one typed by hand.
+        self._reset_after_unseen_edit()
 
     def _send_text_action(self, text: str) -> None:
         """Type a programmed phrase verbatim, then reset the typing context.
@@ -4196,15 +4263,16 @@ class KeyboardBridge(QObject):
         # to rehydrate.
         if self._context_buffer[-1] in (" ", "\n", "\t"):
             return
-        # Find the last whitespace.  rfind returns -1 if not found,
-        # which is the right pivot for "everything is the partial word."
-        last_ws = max(
-            self._context_buffer.rfind(" "),
-            self._context_buffer.rfind("\n"),
-            self._context_buffer.rfind("\t"),
-        )
-        self._current_word = self._context_buffer[last_ws + 1 :]
-        self._context_buffer = self._context_buffer[: last_ws + 1] if last_ws >= 0 else ""
+        # Walk back over word characters only, the rule `_press_char` splits
+        # on, so "folder/hel" comes back as "hel" with "folder/" left in the
+        # buffer.  Splitting on whitespace alone rebuilt "folder/hel", and a
+        # pill then overwrote the folder as well.  A tail ending in a
+        # separator ("hello.") is not mid-word and yields nothing.
+        start = len(self._context_buffer)
+        while start > 0 and _is_word_char(self._context_buffer[start - 1]):
+            start -= 1
+        self._current_word = self._context_buffer[start:]
+        self._context_buffer = self._context_buffer[:start]
         if self._current_word and not self._privacy_mode:
             self._predictor.unlearn_word(self._current_word)
 

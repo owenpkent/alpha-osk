@@ -465,6 +465,7 @@ Six signals reset context: foreground window, focused element, caret position (4
 - Clicks settle over `_CLICK_SETTLE_MS` against `_caret_before_click`; `_note_own_keystroke` is set in the synth wrappers. Within-window resets pass `keep_snippet_offer=True`.
 - **The tail of an interrupted word is never learned** (`_word_prefix_lost`); tests must type the word three times.
 - Only the **high bit** of `GetAsyncKeyState` is read. Tab does not learn; Delete and Escape skip the nav reset.
+- **A Ctrl/Alt/Win chord resets the context** (`_reset_after_unseen_edit`): on a character key, on Space, as a programmed `hotkey`, and Backspace with Alt/Win or between words; no allow-list of harmless chords. The one known effect is Ctrl+Backspace with a word in progress, which clears only `_current_word` / `_raw_token` (no lost prefix, no unlearn). Autocorrect skips a chorded Space; Backspace rehydration splits on `_is_word_char`, the same rule typing uses. Tests: `TestCtrlBackspaceClearsTheWord`, `TestAChordOnACharacterKeyResetsTheContext`, `TestAProgrammedHotkeyResetsTheContext`, `TestAutocorrectLeavesAChordAlone`, `TestBackspacingIntoAWordUsesTheTypingWordRule`. See `CONTEXT_RESET.md`.
 - Tests: `TestTabClearsContext`, `TestCursorMotionClearsContext`, `TestOutsideClickClearsContext`, `TestAnOutsideClickThatMovesNoCaretIsLeftAlone`, `TestCaretMoveClearsContext`, `TestAnInterruptedWordIsNotLearned`, `tests/test_pointer.py`.
 
 ## Themes

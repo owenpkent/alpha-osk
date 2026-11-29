@@ -5156,9 +5156,12 @@ class TestTokenPillsInsertWhatTheyDisplay:
         _type(bridge, "555-12")
         bridge.pressPrediction("555-123-4567")
         bridge.pressSpecialKey("backspace")
-        # What is on screen after the backspace, and so what a following
-        # replace may consume, is exactly the run minus one character.
-        assert bridge._current_word == "555-123-456"
+        # What is on screen after the backspace is exactly the run minus one
+        # character.  The tail is split the way typing splits it (the word
+        # segment after the last hyphen), so the two halves together must
+        # still spell the screen.
+        assert bridge._current_word == "456"
+        assert bridge._context_buffer + bridge._current_word == "555-123-4567 555-123-456"
 
 
 class TestTokenPillsInCompatibilityMode:
@@ -5927,3 +5930,292 @@ class TestImportRescuesUnsavedLearning:
         with zipfile.ZipFile(rescues[0]) as zf:
             model = json.loads(zf.read("models/ngram_model.json"))
         assert "zzqfreshlearned" in model["user_vocab"]
+
+
+def _screen(bridge: KeyboardBridge) -> str:
+    """What the target app would show, replayed from the synthesizer's call log.
+
+    The bridge's own buffers are what the tests below check, so the replay
+    reads only what reached the OS: text, BackSpace, a Ctrl+BackSpace (which
+    deletes the word before the caret, as every editor does) and
+    ``replace_text``.  Chords it does not model (Ctrl+A) leave the text alone.
+    """
+    screen = ""
+    for name, args, kwargs in bridge._synth.mock_calls:
+        if name == "send_text":
+            screen += args[0]
+        elif name == "replace_text":
+            screen = screen[: len(screen) - args[0]] + args[1]
+        elif name == "send_key":
+            key = args[0]
+            mods = kwargs.get("modifiers") or []
+            if key == "BackSpace" and "ctrl" in mods:
+                stripped = screen.rstrip(" ")
+                n = len(stripped)
+                while n and (stripped[n - 1].isalnum() or stripped[n - 1] in "'_"):
+                    n -= 1
+                screen = screen[:n]
+            elif key == "BackSpace" and set(mods) <= {"shift"}:
+                screen = screen[:-1]
+            elif key == "space" and not mods:
+                screen += " "
+    return screen
+
+
+class TestCtrlBackspaceClearsTheWord:
+    """Ctrl+Backspace deletes a whole word, so one tracked character is wrong.
+
+    ``work hel`` then Ctrl+Backspace leaves ``work `` on screen; tracking
+    ``he`` made the next pill type ``lp`` (or, in Compatibility Mode,
+    backspace two real characters).
+    """
+
+    def test_the_current_word_goes_with_the_word_on_screen(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "work "
+        assert bridge._current_word == ""
+        assert bridge._raw_token == ""
+        assert bridge._context_buffer == "work "
+        assert bridge._word_prefix_lost is False
+        bridge.pressPrediction("help")
+        assert _screen(bridge) == "work help "
+
+    def test_compat_mode_does_not_backspace_real_characters(self, bridge: KeyboardBridge):
+        bridge.setCompatMode(True)
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        bridge.pressPrediction("help")
+        assert _screen(bridge) == "work help "
+
+    def test_it_is_not_unlearned_and_ctrl_comes_up(self, bridge: KeyboardBridge, monkeypatch):
+        calls: list[str] = []
+        monkeypatch.setattr(bridge._predictor, "unlearn_word", lambda w: calls.append(w))
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert calls == []
+        assert bridge._ctrl_active is False
+
+    def test_the_next_word_is_still_learnable(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        _type(bridge, "zzqxword ")
+        assert bridge._context_buffer.endswith("zzqxword ")
+        assert "zzqxword" in bridge._sentence_buffer
+
+    def test_plain_and_shift_backspace_still_trim_one_character(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "he"
+        bridge.toggleShift()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "h"
+        assert _screen(bridge) == "work h"
+
+    def test_ctrl_backspace_between_words_resets_the_context(self, bridge: KeyboardBridge):
+        """Nothing is being typed, so what it deleted is unknown."""
+        _type(bridge, "work ")
+        bridge.toggleCtrl()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._context_buffer == ""
+        assert bridge._current_word == ""
+
+    def test_alt_backspace_resets_the_context(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.toggleAlt()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._context_buffer == ""
+        assert bridge._current_word == ""
+        bridge.pressPrediction("help")
+        assert bridge._synth.send_text.call_args[0][0] == "help "
+
+    def test_ctrl_alt_backspace_resets_rather_than_guesses(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.toggleAlt()
+        bridge.pressSpecialKey("backspace")
+        assert bridge._context_buffer == ""
+        assert bridge._current_word == ""
+
+
+class TestAProgrammedHotkeyResetsTheContext:
+    """A programmed chord can do anything to the text, same as a typed one."""
+
+    def test_a_hotkey_chord_resets_the_context(self, bridge: KeyboardBridge, tmp_path: Path):
+        bridge._key_actions = KeyActionStore(tmp_path / "key_actions.json")
+        bridge._key_actions.load()
+        assert bridge.setKeyAction("f13", {"type": "hotkey", "key": "a", "modifiers": ["ctrl"]})
+        _type(bridge, "work hel")
+        bridge.pressSpecialKey("f13")
+        assert bridge._current_word == ""
+        assert bridge._context_buffer == ""
+        bridge.pressPrediction("help")
+        assert bridge._synth.send_text.call_args[0][0] == "help "
+
+    def test_an_unprogrammed_function_key_leaves_the_context(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.pressSpecialKey("f5")
+        assert bridge._current_word == "hel"
+        assert bridge._context_buffer == "work "
+
+
+class TestAChordOnACharacterKeyResetsTheContext:
+    """Ctrl+A, Ctrl+Z and the rest: the text after them is unknown to us."""
+
+    @pytest.mark.parametrize("toggle", ["toggleCtrl", "toggleAlt", "toggleWin"])
+    def test_a_chord_drops_the_prefix(self, bridge: KeyboardBridge, toggle: str):
+        _type(bridge, "work hel")
+        getattr(bridge, toggle)()
+        bridge.pressKey("a")
+        assert bridge._current_word == ""
+        assert bridge._context_buffer == ""
+        assert bridge._predictions == []
+        bridge._synth.reset_mock()
+        bridge.pressPrediction("help")
+        assert bridge._synth.send_text.call_args[0][0] == "help "
+
+    def test_compat_mode_backspaces_nothing_after_a_chord(self, bridge: KeyboardBridge):
+        bridge.setCompatMode(True)
+        _type(bridge, "work hel")
+        bridge.toggleCtrl()
+        bridge.pressKey("a")
+        bridge._synth.reset_mock()
+        bridge.pressPrediction("help")
+        assert not [c for c in bridge._synth.send_key.call_args_list if c.args[0] == "BackSpace"]
+
+    def test_the_chord_still_reaches_the_app(self, bridge: KeyboardBridge):
+        _type(bridge, "hel")
+        bridge.toggleCtrl()
+        bridge._synth.reset_mock()
+        bridge.pressKey("a")
+        assert bridge._synth.send_key.call_args[0][0] == "a"
+        assert bridge._synth.send_key.call_args[1]["modifiers"] == ["ctrl"]
+
+    def test_shift_alone_is_not_a_chord(self, bridge: KeyboardBridge):
+        _type(bridge, "work hel")
+        bridge.toggleShift()
+        bridge.pressKey("p")
+        assert bridge._current_word == "helP"
+        assert bridge._context_buffer == "work "
+
+    def test_an_edit_field_keeps_the_typing_context(self, bridge: KeyboardBridge):
+        """Inside an edit field a chord is the field's, not the app's."""
+        _type(bridge, "work hel")
+        bridge.beginEditSession("t")
+        bridge.toggleCtrl()
+        bridge.pressKey("a")
+        assert bridge._current_word == "hel"
+        assert bridge._context_buffer == "work "
+
+
+class TestAutocorrectLeavesAChordAlone:
+    """Ctrl+Space is not a space: the autocorrect must not eat it."""
+
+    @pytest.fixture
+    def armed(self, bridge: KeyboardBridge, monkeypatch) -> KeyboardBridge:
+        bridge.setAutocorrectEnabled(True)
+        monkeypatch.setattr(bridge._predictor, "check_autocorrect", lambda w, c: "the")
+        return bridge
+
+    def test_ctrl_space_is_sent_and_nothing_is_replaced(self, armed: KeyboardBridge):
+        _type(armed, "teh")
+        armed.toggleCtrl()
+        armed._synth.reset_mock()
+        armed.pressSpecialKey("space")
+        armed._synth.replace_text.assert_not_called()
+        assert armed._synth.send_key.call_args[0][0] == "space"
+        assert armed._synth.send_key.call_args[1]["modifiers"] == ["ctrl"]
+
+    def test_the_chord_resets_the_context(self, armed: KeyboardBridge):
+        _type(armed, "work teh")
+        armed.toggleCtrl()
+        armed.pressSpecialKey("space")
+        assert armed._current_word == ""
+        assert armed._context_buffer == ""
+
+    def test_a_plain_space_still_autocorrects(self, armed: KeyboardBridge):
+        _type(armed, "teh")
+        armed._synth.reset_mock()
+        armed.pressSpecialKey("space")
+        armed._synth.replace_text.assert_called_once()
+
+    def test_shift_space_still_autocorrects(self, armed: KeyboardBridge):
+        _type(armed, "teh")
+        armed.toggleShift()
+        armed._synth.reset_mock()
+        armed.pressSpecialKey("space")
+        armed._synth.replace_text.assert_called_once()
+
+
+class TestBackspacingIntoAWordUsesTheTypingWordRule:
+    """The tail that comes back is the run typing would have called a word."""
+
+    @pytest.mark.parametrize(
+        ("typed", "word", "head"),
+        [
+            ("folder/hel", "hel", "folder/"),
+            ("well-known", "known", "well-"),
+            ("don't", "don't", ""),
+            ("snake_case", "snake_case", ""),
+            ("me@ex", "ex", "me@"),
+            ("hello", "hello", ""),
+        ],
+    )
+    def test_the_word_segment_is_tracked(self, bridge: KeyboardBridge, typed, word, head):
+        _type(bridge, typed + " ")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == word
+        assert bridge._context_buffer == head
+
+    def test_a_pill_after_a_slash_keeps_the_folder(self, bridge: KeyboardBridge):
+        _type(bridge, "folder/hel ")
+        bridge.pressSpecialKey("backspace")
+        bridge.pressPrediction("help")
+        assert _screen(bridge) == "folder/help "
+
+    def test_a_pill_after_a_hyphen_keeps_the_first_half(self, bridge: KeyboardBridge):
+        _type(bridge, "well-kno ")
+        bridge.pressSpecialKey("backspace")
+        bridge.pressPrediction("known")
+        assert _screen(bridge) == "well-known "
+
+    def test_the_token_bar_survives_a_backspace_after_a_hyphen(self, bridge: KeyboardBridge):
+        _type(bridge, "555-")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._raw_token == "555"
+        assert bridge._current_word == "555"
+
+
+class TestRemovingSentencePunctuation:
+    """``hello.`` then Backspace, Backspace: do the buffers follow the screen?"""
+
+    def test_with_auto_space_on_the_buffers_follow_the_screen(self, bridge: KeyboardBridge):
+        bridge.setAutoSpaceAfterPunctuation(True)
+        _type(bridge, "hello.")
+        assert _screen(bridge) == "hello. "
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "hello."
+        assert bridge._current_word + bridge._context_buffer == "hello."
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "hello"
+        assert bridge._current_word == "hello"
+        assert bridge._context_buffer == ""
+        _type(bridge, "s")
+        bridge.pressPrediction("hellos")
+        assert _screen(bridge) == "hellos "
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="auto-space off still records a space that was never sent (deliberate, see "
+        "the comment above the _context_buffer update in _press_char); left for a human",
+    )
+    def test_with_auto_space_off_the_buffers_follow_the_screen(self, bridge: KeyboardBridge):
+        bridge.setAutoSpaceAfterPunctuation(False)
+        _type(bridge, "hello.")
+        bridge.pressSpecialKey("backspace")
+        assert _screen(bridge) == "hello"
+        assert bridge._current_word + bridge._context_buffer == "hello"
