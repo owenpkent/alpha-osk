@@ -2,9 +2,11 @@
 
 > **Status: open. The plugin half is explained, alpha-osk's half is not.** Written 2026-11-28
 > from one crash dump on the maintainer's machine, desk-researched the same day, first
-> measurement 2026-11-29. The hang itself is not reproduced. One mitigation shipped ahead of
-> the repro (no UI Automation into a process with JUCE loaded); a second was built twice and
-> withdrawn. See *Decision*. Machine-side record:
+> measurement 2026-11-29. The hang itself is not reproduced. One mitigation is implemented
+> ahead of the repro, in PR #269 (no UI Automation into a process with JUCE loaded): **it is
+> in no release until that PR merges and a version carrying it ships**, so a hang on a
+> released build says nothing about it. A second mitigation was built twice and withdrawn.
+> See *Decision*. Machine-side record:
 > `homelab-audio/docs/operations/troubleshooting.md`, "Live freezes and Windows closes it".
 
 ## What happened
@@ -312,5 +314,7 @@ UI Automation for any foreground process that owns a window of such a class, fou
 `EnumWindows` / `EnumChildWindows` alone. That covers video editors, OBS and unlisted DAWs
 with no list, changes nothing for apps without JUCE, and opens no handle to the process
 (listing its loaded modules would need memory-read access, which anti-cheat software in
-games can object to). The cost is the one B already pays: no automatic password detection
-in those processes.
+games can object to). The cost is the one B already pays, and it is partial: the classic
+Win32 check (`EM_GETPASSWORDCHAR`) still runs in those processes, so a standard masked edit
+still turns privacy mode on. What is lost is a control that reports its password state only
+through UI Automation, such as one a plugin draws itself.
