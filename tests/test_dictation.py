@@ -680,9 +680,20 @@ class TestTheFlushDeadlineAccountsForTheBacklog:
         assert flush_deadline_ms(8.0, 40.0) == FLUSH_GRACE_MS
         assert flush_deadline_ms(0.0, 12.0) == FLUSH_GRACE_MS
 
-    def test_a_stop_during_connecting_with_eight_seconds_held(self, stream):
-        from src.dictation.providers import FLUSH_GRACE_MS
+    def test_a_stop_during_connecting_with_eight_seconds_held(self, stream, monkeypatch):
+        import types
 
+        from src.dictation import providers
+        from src.dictation.providers import FLUSH_GRACE_MS, flush_deadline_ms
+
+        # The deadline subtracts the time since the backlog went out and
+        # rounds down, so on a real clock a millisecond or two of elapsed
+        # time moves it (11,399 ms failed on a loaded Ubuntu shard).  Hold
+        # the provider's clock still: no time passes between the flush and
+        # the stop.
+        monkeypatch.setattr(
+            providers, "time", types.SimpleNamespace(monotonic=lambda: 1000.0), raising=True
+        )
         stream.start()
         sock = _FakeSocket.last
         stream.send_audio(b"\x01\x00" * (16_000 * 8))
@@ -690,9 +701,7 @@ class TestTheFlushDeadlineAccountsForTheBacklog:
         sock.connected.emit()
         timer = stream._flush_timer
         assert timer is not None
-        assert 6400 < timer.interval() - FLUSH_GRACE_MS + 1
-        assert timer.interval() > 6500
-        assert timer.interval() <= FLUSH_GRACE_MS + 8000
+        assert timer.interval() == flush_deadline_ms(8.0, 0.0) == FLUSH_GRACE_MS + 6400
 
     def test_a_healthy_acknowledgement_at_six_and_a_half_seconds_is_no_timeout(self, stream):
         failures: List[str] = []
