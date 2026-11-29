@@ -2,8 +2,8 @@
 
 > **Status: open. The plugin half is explained, alpha-osk's half is not.** Written 2026-11-28
 > from one crash dump on the maintainer's machine, desk-researched the same day, first
-> measurement 2026-11-29. The hang itself is not reproduced, and no fix is chosen: see
-> *Options*. Machine-side record:
+> measurement 2026-11-29. The hang itself is not reproduced; two mitigations were chosen
+> ahead of the repro, see *Decision*. Machine-side record:
 > `homelab-audio/docs/operations/troubleshooting.md`, "Live freezes and Windows closes it".
 
 ## What happened
@@ -191,8 +191,8 @@ session with unsaved work.
 
 ## Options
 
-None is chosen. A to C stand alone and can be combined; D and E are recorded so they are
-not rediscovered.
+B and C were chosen, see *Decision*. A to C stand alone and can be combined; D to G are
+recorded so they are not rediscovered.
 
 **A. Get the plugins fixed.** Report to Strymon with the specifics: BigSky 1.3.2 ships JUCE
 8.0.8, and JUCE commit `2e51802c4b` (in 9.0.1) stops a plugin calling
@@ -234,14 +234,25 @@ for free.
 It registers alpha-osk as a listener in every provider process and it reads exactly when a
 window closes (point 3 above).
 
+**F. Back off when a read fails.** If our connection to an app is cut, stay away from that
+app for a second or two instead of asking again on the next tick. It aims straight at the
+reconnect, but it is unknown whether UIA reports the cut to the client or reconnects
+silently inside the call. Small; unproven until the repro shows the cut is visible.
+
+**G. Slow the poll to 1 Hz everywhere.** One constant. The odds of a read landing in the
+unsafe window fall about fivefold, and the privacy indicator and the focused-element reset
+lag by up to a second. A crude version of C.
+
 **Not an option yet: dropping the connection to an app that left the foreground.** The
 standing connections are what a disconnect has to tear down. Whether a client can close one
 (releasing and re-creating the automation object, perhaps) is untested.
 
-## Recommendation
+## Decision (2026-11-29)
 
-A at once, since it is the real fix and costs one message. Then B, as insurance for the
-maintainer's own rig and ahead of Octavium: the measurement made alpha-osk the likelier
-client, not the less likely one. If the hang returns with B in place, that is itself
-evidence for TabTip or TextInputHost. The Live half of test 1 when the maintainer wants to
-confirm the mechanism. C only with repro numbers behind it.
+The maintainer chose **B and C together**, ahead of the repro: B makes Live and the other
+listed hosts certain, C lowers the odds in every other app that loads these plugins. C also
+wakes the probe on an outside click and on a context reset, so a focus move made with the
+pointer is still read within about half a second and the heartbeat only has to cover moves
+nothing announced. A (the report to Strymon) goes out alongside. D, E and G are not built;
+F waits for the repro. The Live half of test 1 and the repro are still worth running: they
+are what would show whether the reconnect reading is right.
