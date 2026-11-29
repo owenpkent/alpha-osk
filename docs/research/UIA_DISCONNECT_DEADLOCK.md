@@ -105,7 +105,7 @@ maintainer's machine), or **reasoned** (inference, unproven).
   (`source/UIAHandler/__init__.py`). How Narrator, Voice Access, TabTip, TextInputHost and
   other on-screen keyboards track focus was not found.
 
-### Measured 2026-11-29: the probe keeps one connection per app and reuses it
+### Measured 2026-11-29: the probe reused one connection to Chrome
 
 Two read-only measurements on the maintainer's machine, alpha-osk 2.0.0 running as usual.
 Neither involved Live or a JUCE plugin.
@@ -182,12 +182,18 @@ Anything here that opens a window, needs elevation or may hang a process runs **
 the maintainer asks**, never in CI or alongside other tests, and never against a real DAW
 session with unsaved work.
 
-1. **Who connects, and how often.** Done for the general case on 2026-11-29, see *Measured*.
-   **Still to do, against Live:** Process Monitor (or the pipe list, which needs no
-   elevation) while a JUCE plugin window is opened and closed a few times, Set saved. What to
-   look for: whether Live's UIA pipe disappears at a close, and which process opens the next
-   one and how soon. That tests the reconnect reading directly. It is the trigger itself, so
-   it can hang Live.
+1. **Who connects, and how often.** Reuse was observed against Chrome on 2026-11-29, see
+   *Measured*. **Still to do, against Live**, while a JUCE plugin window is opened and
+   closed a few times, Set saved. Two questions, and they need different tools:
+   - *Does Live's UIA pipe disappear at a close, and when does the next one appear?* The
+     pipe list answers this and needs no elevation, but it gives endpoints and timing only.
+   - *Which process opens the next connection, and how soon?* Only a process-attributed
+     record answers this: Process Monitor's opens on that pipe by client process, or
+     alpha-osk's own client handle correlated with the provider's pid. A pipe appearing in
+     the list never names its client, so the pipe list alone leaves the question about
+     alpha-osk open.
+
+   That tests the reconnect reading directly. It is the trigger itself, so it can hang Live.
 2. **Read the existing dump again.** The I/O thread blocked in `AddChannel_AnyThread` is
    holding the connection being added; the pipe instance or its handle may name the client
    process. Untested whether that is recoverable post-mortem.
