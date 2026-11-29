@@ -520,6 +520,72 @@ class TestUIASkipsWhatCannotAnswer:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
+class TestUIAStaysOutOfAudioHosts:
+    """With an audio plugin host in front the probe makes no UIA call at all."""
+
+    @staticmethod
+    def _setup(monkeypatch, *, exe: str, win32_says: bool = False, hwnd: int = 0x1234):
+        state = types.SimpleNamespace(hwnd=hwnd, exe=exe, exe_lookups=0, focused_calls=0)
+        TestUIASkipsWhatCannotAnswer._foreground(monkeypatch, hung=False, pid=os.getpid() + 1)
+        monkeypatch.setattr(ctypes.windll.user32, "GetForegroundWindow", lambda: state.hwnd)
+
+        def thread_process_id(h, pid_ref):
+            pid_ref._obj.value = 4000 + h
+            return 1
+
+        monkeypatch.setattr(ctypes.windll.user32, "GetWindowThreadProcessId", thread_process_id)
+
+        def lookup(_hwnd):
+            state.exe_lookups += 1
+            return state.exe
+
+        monkeypatch.setattr(pd, "owning_exe_name", lookup)
+
+        def vtable_func(_obj, index, *_sig):
+            if index == 8:  # GetFocusedElement
+
+                def get_focused(_self, element_ref):
+                    state.focused_calls += 1
+                    element_ref._obj.value = 1
+                    return 0
+
+                return get_focused
+            return lambda *_args: 1  # every other call fails; the token stays None
+
+        monkeypatch.setattr(pd, "_vtable_func", vtable_func)
+        det = TestUIASkipsWhatCannotAnswer._armed_detector()
+        det._win32_detector = types.SimpleNamespace(check=lambda: win32_says)
+        return det, state
+
+    def test_an_audio_host_is_never_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        assert det.read_focus() == (None, False)
+        assert det.focus_token() is None
+        assert state.focused_calls == 0
+
+    def test_the_password_answer_there_is_the_win32_one(self, monkeypatch):
+        det, _ = self._setup(monkeypatch, exe="ableton live 12 suite.exe", win32_says=True)
+        assert det.check() is True
+        det, _ = self._setup(monkeypatch, exe="ableton live 12 suite.exe", win32_says=False)
+        assert det.check() is False
+
+    def test_an_ordinary_app_is_still_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe", win32_says=True)
+        det.read_focus()
+        assert state.focused_calls == 1
+        assert det.check() is False  # the Win32 answer is not used here
+
+    def test_the_exe_is_looked_up_once_per_foreground_window(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        for _ in range(5):
+            det.read_focus()
+        assert state.exe_lookups == 1
+        state.hwnd = 0x5678
+        det.read_focus()
+        assert state.exe_lookups == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
 class TestUIAReadsOnlyTheBool:
     """IsPassword is a 16-bit VARIANT_BOOL; the rest of the union is junk."""
 

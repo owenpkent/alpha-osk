@@ -4,6 +4,9 @@ All notable changes to Alpha-OSK are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **The keyboard keeps out of music software's way.** A freeze in Ableton Live when a plugin window closed was traced to a fault in the plugin, and the keyboard's password check is its likely trigger. While a music program such as Ableton Live, Reaper, Cubase or FL Studio is in front, the keyboard now uses a simpler check that leaves that part of Windows alone. A password box that a plugin draws itself is not detected there; the Learning switch still works.
+
 ## [2.0.0] (2026-11-20)
 
 **2.0 is the dictation release.** Over the 1.x line, Alpha-OSK learned to take your voice as well as your clicks: click the microphone, speak, and your words are typed into whatever app you are using. AI cleanup can tidy the punctuation and recognition slips, Write with AI can turn what you say into a draft you check before it goes in, and History keeps your recent runs, with their recordings, on your own computer. Dictation is off by default and uses your own Deepgram key (and your own Anthropic key for the Claude features); word prediction still runs entirely on your machine. This release also carries three fixes:

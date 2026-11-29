@@ -61,6 +61,7 @@ import sys
 from typing import Any, Callable, Optional, Protocol
 
 from .focus_probe import FocusProbe, FocusReading
+from .foreground_process import is_audio_host_exe, owning_exe_name
 
 _logger = logging.getLogger("PasswordDetect")
 
@@ -808,6 +809,36 @@ if sys.platform == "win32":
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             return pid.value == os.getpid()
 
+        # Class-level defaults: tests build detectors with ``__new__``.
+        _audio_verdict_key: Optional[tuple[int, int]] = None
+        _audio_verdict = False
+        _win32_detector: Optional[_WindowsWin32Detector] = None
+
+        def _foreground_is_audio_host(self) -> bool:
+            """True when an audio plugin host is the foreground app.
+
+            The verdict is cached per ``(hwnd, pid)`` so a steady foreground costs one
+            ``GetWindowThreadProcessId`` per read, not an ``OpenProcess``. Fails towards
+            asking UIA, as before.
+            """
+            try:
+                user32 = ctypes.windll.user32
+                hwnd = user32.GetForegroundWindow()
+                if not hwnd:
+                    return False
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                key = (int(hwnd), int(pid.value))
+                if key != self._audio_verdict_key:
+                    verdict = is_audio_host_exe(owning_exe_name(hwnd))
+                    if verdict != self._audio_verdict:
+                        _logger.debug("UIA audio-host verdict is now %s", verdict)
+                    self._audio_verdict_key = key
+                    self._audio_verdict = verdict
+                return self._audio_verdict
+            except Exception:
+                return False
+
         def check(self) -> bool:
             return self.read_focus()[1]
 
@@ -837,6 +868,13 @@ if sys.platform == "win32":
                 return None, False
             if self._foreground_unreachable():
                 return None, False
+            if self._foreground_is_audio_host():
+                # No UIA call at all: a reconnecting client deadlocks a host whose
+                # JUCE plugin disconnects providers (docs/research/UIA_DISCONNECT_DEADLOCK.md).
+                # The Win32 check has no UIA channel; no token means no focus reset here.
+                if self._win32_detector is None:
+                    self._win32_detector = _WindowsWin32Detector()
+                return None, self._win32_detector.check()
 
             element = ctypes.c_void_p()
             try:

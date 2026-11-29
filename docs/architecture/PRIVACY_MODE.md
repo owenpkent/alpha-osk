@@ -39,6 +39,14 @@ Six signals reset the typing context, each catching what the others cannot: (1) 
 - `resetContext` (the slot behind the removed clear-context button) delegates to `_reset_typing_context`.
 - Tests: `TestTabClearsContext`, `TestCursorMotionClearsContext`, `TestOutsideClickClearsContext`, `TestAnOutsideClickThatMovesNoCaretIsLeftAlone`, `TestCaretMoveClearsContext`, `TestAnInterruptedWordIsNotLearned`, `tests/test_pointer.py`.
 
+### Audio plugin hosts get no UI Automation call
+
+On Windows, while an audio plugin host (Ableton Live, Reaper, Cubase, FL Studio and similar, matched by exe basename in `src/platform/foreground_process.py::is_audio_host_exe`) is the foreground app, `_WindowsUIADetector.read_focus` makes no UIA call. It answers the password question with the Win32 `EM_GETPASSWORDCHAR` check, which has no UIA channel, and reports no focus token, so the focused-element reset does not run there.
+
+Why: the probe is a UIA client that keeps a standing connection into the foreground app. A JUCE plugin before 9.0.1 can call `UiaDisconnectAllProviders` inside the host, and if a client reconnects at that moment the host deadlocks (`docs/research/UIA_DISCONNECT_DEADLOCK.md`).
+
+Limitations: a password field a plugin draws itself is not detected there (the manual Learning switch still works), and the host list is a best effort, extended as reports come in. The verdict is cached per `(hwnd, pid)`. Tests: `TestUIAStaysOutOfAudioHosts`.
+
 ### Key files
 - `src/platform/focus_probe.py` - `FocusProbe` / `FocusReading`: the thread that owns the detector on Windows, its stored reading, and the bounded `request()`
 - `src/platform/password_detect.py` - platform-specific detection (UIA COM via ctypes), `start_focus_probe`, plus `focused_element_token` / `caret_position_token`
