@@ -423,10 +423,21 @@ class TestTheProbeReadsOnlyWhenSomethingChanged:
         finally:
             probe.stop()
 
-    def test_note_change_is_harmless_with_no_signature_and_when_stopped(self):
-        probe = _probe(FakeDetector())
-        probe.note_change()
-        probe.stop()
+    def test_note_change_does_nothing_with_no_signature_or_when_stopped(self):
+        # With no signature every tick reads; a note must not add a read of
+        # its own (it did, by waking the loop, and the bridge notes on every
+        # keystroke).
+        det = FakeDetector()
+        probe = FocusProbe(lambda: det, foreground=lambda: WINDOW, interval_s=30.0)
+        assert probe.start()
+        try:
+            assert _wait_for(lambda: det.reads == 1)
+            for _ in range(5):
+                probe.note_change()
+            _settle(0.2)
+            assert det.reads == 1
+        finally:
+            probe.stop()
         probe.note_change()
 
 

@@ -257,9 +257,12 @@ class FocusProbe:
         """Say that focus may have moved in a way the signature cannot see.
 
         Any thread.  Marks a change pending, restarts the settle clock and
-        wakes the loop; a read follows once it has settled.  Harmless with
-        no signature (every tick reads anyway) or once stopped.
+        wakes the loop; a read follows once it has settled.  Does nothing
+        with no signature: that loop reads every tick anyway, and waking
+        it would make every note an immediate extra read.
         """
+        if self._signature is None:
+            return
         with self._cond:
             self._noted_at = time.monotonic()
         self._wake.set()
