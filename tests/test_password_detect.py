@@ -690,6 +690,55 @@ class TestUIAStaysOutOfAudioHosts:
         det.read_focus()
         assert state.focused_calls == 1
 
+    def test_a_moved_read_answers_with_the_win32_check_not_a_blind_false(self, monkeypatch):
+        # Host password field, then focus moves into a plugin's masked edit mid-scan.
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.juce_pids = {4000 + 0x9999}
+
+        def focus_moves_in():
+            state.focus_hwnd = 0x9999
+
+        state.on_scan = focus_moves_in
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+
+    def test_focus_leaving_a_foreign_process_mid_scan_still_gets_the_host_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.focus_hwnd = 0x9999  # a foreign process with no JUCE window
+
+        def focus_moves_out():
+            state.focus_hwnd = 0
+
+        state.on_scan = focus_moves_out
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_state_that_keeps_moving_ends_in_the_win32_answer(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+
+        classified = []
+        real = det._foreground_is_audio_host
+
+        def counting():
+            classified.append(1)
+            verdict = real()
+            # Focus moves again right after every classification.
+            state.focus_hwnd = 0x9999 if state.focus_hwnd == 0 else 0
+            return verdict
+
+        monkeypatch.setattr(det, "_foreground_is_audio_host", counting)
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+        assert len(classified) == 3  # the first, plus at most two re-classifications
+
+    def test_the_steady_cases_ask_once_for_an_app_and_never_for_a_host(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        det.read_focus()
+        assert state.focused_calls == 1
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        det.read_focus()
+        assert state.focused_calls == 0
+
     def test_focus_moving_into_a_plugin_during_the_scan_skips_that_read(self, monkeypatch):
         det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
         state.juce_pids = {4000 + 0x9999}
@@ -698,7 +747,7 @@ class TestUIAStaysOutOfAudioHosts:
             state.focus_hwnd = 0x9999
 
         state.on_scan = focus_moves_in
-        assert det.read_focus() == (None, False)
+        assert det.read_focus() == (None, True)  # the Win32 answer, not a blind False
         assert state.focused_calls == 0
         assert det.read_focus() == (None, True)  # the next read takes the Win32 path
         assert state.focused_calls == 0
@@ -757,6 +806,7 @@ class TestUIAStaysOutOfAudioHosts:
         def lookup_while_the_host_activates(hwnd):
             name = real_lookup(hwnd)
             state.hwnd = 0x9999  # Ableton Live takes the foreground here
+            state.exes[0x9999] = "ableton live 12 suite.exe"
             return name
 
         monkeypatch.setattr(pd, "owning_exe_name", lookup_while_the_host_activates)

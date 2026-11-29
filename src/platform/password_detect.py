@@ -70,6 +70,9 @@ _logger = logging.getLogger("PasswordDetect")
 # for an unchanged foreground window is repeated this often.
 _JUCE_RESCAN_S = 2.0
 
+# Re-classifications a single read may make when the foreground or focus moves under it.
+_MAX_RECLASSIFY = 2
+
 
 def _monotonic() -> float:
     return time.monotonic()
@@ -908,6 +911,19 @@ if sys.platform == "win32":
                 self._classified_focus_pid
             )
 
+        def _win32_answer(self) -> tuple[Optional[str], bool]:
+            """No UIA call: a JUCE plugin may be in this process, or the state keeps moving.
+
+            A reconnecting UIA client deadlocks a host whose plugin disconnects providers
+            (docs/research/UIA_DISCONNECT_DEADLOCK.md). ``EM_GETPASSWORDCHAR`` has no UIA
+            channel and answers for whichever window holds focus now: it sees a classic
+            masked edit, not a control that reports its password state only through UIA.
+            No token means no focus reset here.
+            """
+            if self._win32_detector is None:
+                self._win32_detector = _WindowsWin32Detector()
+            return None, self._win32_detector.check()
+
         def check(self) -> bool:
             return self.read_focus()[1]
 
@@ -937,25 +953,22 @@ if sys.platform == "win32":
                 return None, False
             if self._foreground_unreachable():
                 return None, False
-            if self._foreground_is_audio_host():
-                # No UIA call at all while a JUCE plugin may be in this process (listed
-                # exe, or it owns a JUCE window): a reconnecting client deadlocks a host
-                # whose plugin disconnects providers (docs/research/UIA_DISCONNECT_DEADLOCK.md).
-                # The Win32 check has no UIA channel; no token means no focus reset here.
-                if self._win32_detector is None:
-                    self._win32_detector = _WindowsWin32Detector()
-                return None, self._win32_detector.check()
-            # The verdict above is for the window that was in front when it
-            # was taken, but GetFocusedElement answers for whatever has focus
-            # when it runs.  If the foreground moved in between (an app being
-            # activated, the moment a host comes to the front), skip this
-            # read; the next one classifies the new window.  The same goes for
-            # the focus owner: focus can move into an embedded plugin of
-            # another process while the host stays in front, and the scan
-            # above takes milliseconds.  Best effort: a move in the few
+            # The verdict is for the window and focus owner that were current when it
+            # was taken, but GetFocusedElement answers for whatever has focus when it
+            # runs.  If either moved in between (an app being activated, or focus
+            # entering an embedded plugin of another process while the host stays in
+            # front; the scan takes milliseconds), classify again for the new state,
+            # at most _MAX_RECLASSIFY times.  A skipped read must never say "not a
+            # password" on no evidence, so a state still moving after that gets the
+            # Win32 answer, like an audio host does.  Best effort: a move in the few
             # instructions left before the call still gets through.
-            if self._foreground_or_focus_moved():
-                return None, False
+            for _ in range(_MAX_RECLASSIFY + 1):
+                if self._foreground_is_audio_host():
+                    return self._win32_answer()
+                if not self._foreground_or_focus_moved():
+                    break
+            else:
+                return self._win32_answer()
 
             element = ctypes.c_void_p()
             try:
