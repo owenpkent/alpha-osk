@@ -162,9 +162,11 @@ class TestLinuxReplaceText:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
+        # Pin the ydotool generation so no test runs the flavour probe.
+        synth._ydotool_flavour = "raw"
         return synth, calls
 
     def test_xdotool_chain_is_single_invocation(self, monkeypatch):
@@ -204,12 +206,11 @@ class TestLinuxReplaceText:
     def test_ydotool_frames_shift_around_lefts(self, monkeypatch):
         synth, calls = self._make_synth("ydotool", monkeypatch)
         synth.replace_text(2, "hi")
+        # Shift down, two Left taps, Shift up in ONE call (ydotool 1.x has
+        # no --key-down/--key-up), then the type call with escapes off.
         assert calls == [
-            ["ydotool", "key", "--key-down", "shift"],
-            ["ydotool", "key", "Left"],
-            ["ydotool", "key", "Left"],
-            ["ydotool", "key", "--key-up", "shift"],
-            ["ydotool", "type", "--", "hi"],
+            ["ydotool", "key", "42:1", "105:1", "105:0", "105:1", "105:0", "42:0"],
+            ["ydotool", "type", "--escape=0", "--", "hi"],
         ]
 
     def test_no_tool_is_silent_noop(self, monkeypatch):
@@ -229,9 +230,11 @@ class TestLinuxSendKeyPunctuationChord:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
+        # Pin the ydotool generation so no test runs the flavour probe.
+        synth._ydotool_flavour = "raw"
         return synth, calls
 
     def test_xdotool_ctrl_minus_uses_keysym(self, monkeypatch):
@@ -274,7 +277,7 @@ class TestLinuxSendKeyPunctuationChord:
         # avoids that and is also closer to a real key name.
         synth, calls = self._make_synth("ydotool", monkeypatch)
         synth.send_key("-", modifiers=["ctrl"])
-        assert calls == [["ydotool", "key", "minus"]]
+        assert calls == [["ydotool", "key", "29:1", "12:1", "12:0", "29:0"]]
 
 
 class TestLinuxSuperNeverHeld:
@@ -292,9 +295,11 @@ class TestLinuxSuperNeverHeld:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
+        # Pin the ydotool generation so no test runs the flavour probe.
+        synth._ydotool_flavour = "raw"
         return synth, calls
 
     def test_hold_win_is_noop_xdotool(self, monkeypatch):
@@ -417,9 +422,11 @@ class TestLinuxSendText:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
         synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
         synth._tool = tool
+        # Pin the ydotool generation so no test runs the flavour probe.
+        synth._ydotool_flavour = "raw"
         return synth, calls
 
     def test_xdotool_type_has_end_of_options_guard(self, monkeypatch):
@@ -430,7 +437,7 @@ class TestLinuxSendText:
     def test_ydotool_type_has_end_of_options_guard(self, monkeypatch):
         synth, calls = self._make_synth("ydotool", monkeypatch)
         synth.send_text("hello")
-        assert calls == [["ydotool", "type", "--", "hello"]]
+        assert calls == [["ydotool", "type", "--escape=0", "--", "hello"]]
 
     def test_xdotool_flag_like_text_is_typed_as_data(self, monkeypatch):
         # The motivating case: a snippet or typed word that happens to
@@ -442,12 +449,492 @@ class TestLinuxSendText:
     def test_ydotool_flag_like_text_is_typed_as_data(self, monkeypatch):
         synth, calls = self._make_synth("ydotool", monkeypatch)
         synth.send_text("--window")
-        assert calls == [["ydotool", "type", "--", "--window"]]
+        assert calls == [["ydotool", "type", "--escape=0", "--", "--window"]]
 
     def test_no_tool_is_silent_noop(self, monkeypatch):
         synth, calls = self._make_synth(None, monkeypatch)
         synth.send_text("x")
         assert calls == []
+
+
+class _YdotoolFixture:
+    """Shared fake for the ydotool classes: records argv and keyword arguments."""
+
+    @staticmethod
+    def make(flavour, monkeypatch, tool="ydotool"):
+        from src.platform import linux as linux_mod
+
+        calls: list[list[str]] = []
+        kwargs: list[dict] = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            kwargs.append(kw)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(linux_mod, "_run", fake_run)
+        synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
+        synth._tool = tool
+        synth._ydotool_flavour = flavour
+        synth.kwargs = kwargs  # type: ignore[attr-defined]
+        return synth, calls
+
+
+class TestLinuxYdotoolRawKeys:
+    """ydotool 1.x (v1.0.4 Client/tool_key.c) takes only ``<keycode>:<pressed>``.
+
+    Regression: every key went out as an X11 name, which that parser reads as
+    keycode 0, so Space, Enter, Backspace, the arrows and every chord were
+    silent no-ops on a current Wayland install.
+    """
+
+    def _make(self, monkeypatch):
+        return _YdotoolFixture.make("raw", monkeypatch)
+
+    def test_backspace(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("BackSpace")
+        assert calls == [["ydotool", "key", "14:1", "14:0"]]
+
+    def test_return_and_space(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("Return")
+        synth.send_key("space")
+        assert calls == [
+            ["ydotool", "key", "28:1", "28:0"],
+            ["ydotool", "key", "57:1", "57:0"],
+        ]
+
+    def test_letter(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("c")
+        assert calls == [["ydotool", "key", "46:1", "46:0"]]
+
+    def test_ctrl_chord_is_one_call_with_modifiers_wrapping_the_key(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("c", modifiers=["ctrl"])
+        assert calls == [["ydotool", "key", "29:1", "46:1", "46:0", "29:0"]]
+
+    def test_ctrl_shift_chord_releases_in_reverse(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("c", modifiers=["ctrl", "shift"])
+        assert calls == [["ydotool", "key", "29:1", "42:1", "46:1", "46:0", "42:0", "29:0"]]
+
+    def test_shifted_punctuation_is_its_base_key_plus_shift(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("?")
+        synth.send_key("?", modifiers=["ctrl"])
+        assert calls == [
+            ["ydotool", "key", "42:1", "53:1", "53:0", "42:0"],
+            ["ydotool", "key", "29:1", "42:1", "53:1", "53:0", "42:0", "29:0"],
+        ]
+
+    def test_shift_already_in_the_chord_is_not_pressed_twice(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("?", modifiers=["shift"])
+        assert calls == [["ydotool", "key", "42:1", "53:1", "53:0", "42:0"]]
+
+    def test_unshifted_punctuation(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("-", modifiers=["ctrl"])
+        assert calls == [["ydotool", "key", "29:1", "12:1", "12:0", "29:0"]]
+
+    def test_win_chord_uses_left_meta(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("d", modifiers=["win"])
+        assert calls == [["ydotool", "key", "125:1", "32:1", "32:0", "125:0"]]
+
+    def test_function_and_navigation_keys(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        for name in ("F5", "F13", "Page_Up", "Left", "Delete"):
+            synth.send_key(name)
+        assert [c[2] for c in calls] == ["63:1", "183:1", "104:1", "105:1", "111:1"]
+
+    def test_an_unknown_key_sends_nothing_and_logs_no_name(self, monkeypatch, caplog):
+        synth, calls = self._make(monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="LinuxKeySynthesizer"):
+            synth.send_key("Hunter2_NoSuchKey")
+            synth.send_key("c", modifiers=["hyper"])
+        assert calls == []
+        assert len(caplog.records) == 2
+        assert all("Hunter2" not in r.getMessage() for r in caplog.records)
+
+
+class TestLinuxYdotoolRawModifiers:
+    def _make(self, monkeypatch):
+        return _YdotoolFixture.make("raw", monkeypatch)
+
+    def test_hold_and_release_each_modifier(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        for name, code in (("shift", 42), ("ctrl", 29), ("alt", 56)):
+            synth.hold_modifier(name)
+            synth.release_modifier(name)
+            assert calls[-2:] == [
+                ["ydotool", "key", f"{code}:1"],
+                ["ydotool", "key", f"{code}:0"],
+            ]
+
+    def test_super_is_never_held(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("win")
+        synth.hold_modifier("super")
+        assert calls == []
+
+    def test_super_release_stays_a_defensive_keyup(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.release_modifier("win")
+        assert calls == [["ydotool", "key", "125:0"]]
+
+    def test_reset_releases_all_four_in_one_call(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.reset_modifier_state()
+        assert calls == [["ydotool", "key", "29:0", "56:0", "42:0", "125:0"]]
+
+
+class TestLinuxYdotoolRawText:
+    """Typed text must reach ``ydotool type`` literally on 1.x.
+
+    Regression: v1.0.4 Client/tool_type.c turns backslash pairs into control
+    keys by default, so ``C:\\notes`` typed ``C:``, Enter, ``otes``.
+    ``--escape=0`` turns that off; it goes before the literal ``--``.
+    """
+
+    def _make(self, monkeypatch):
+        return _YdotoolFixture.make("raw", monkeypatch)
+
+    def test_plain_text(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_text("hello")
+        assert calls == [["ydotool", "type", "--escape=0", "--", "hello"]]
+
+    def test_flag_like_text(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_text("--help")
+        assert calls == [["ydotool", "type", "--escape=0", "--", "--help"]]
+
+    def test_backslash_text_is_sent_unchanged(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_text("C:\\notes")
+        assert calls == [["ydotool", "type", "--escape=0", "--", "C:\\notes"]]
+
+    def test_non_ascii_text_is_sent_unchanged(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_text("caf\u00e9")
+        assert calls == [["ydotool", "type", "--escape=0", "--", "caf\u00e9"]]
+
+    def test_replace_text_selects_then_types(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.replace_text(3, "C:\\x")
+        assert calls == [
+            ["ydotool", "key", "42:1", *["105:1", "105:0"] * 3, "42:0"],
+            ["ydotool", "type", "--escape=0", "--", "C:\\x"],
+        ]
+
+    def test_replace_text_with_nothing_to_type_only_selects(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.replace_text(1, "")
+        assert calls == [["ydotool", "key", "42:1", "105:1", "105:0", "42:0"]]
+
+    def test_zero_count_is_a_plain_type(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.replace_text(0, "hi")
+        assert calls == [["ydotool", "type", "--escape=0", "--", "hi"]]
+
+
+class TestLinuxYdotoolNamedKeys:
+    """ydotool 0.1.x (v0.1.8 Tools/Key/Key.cpp) takes ``+``-joined names.
+
+    The tables are in libevdevPlus v0.1.1 Resource.cpp. Key.cpp upper-cases
+    each token, looks it up in the modifier then function table, and
+    otherwise resolves only the token's FIRST character through the
+    lower-key table, so ``space`` would type ``s`` and ``Return`` would
+    type ``r``; those keys must go out under the spellings the tables hold.
+    """
+
+    def _make(self, monkeypatch):
+        return _YdotoolFixture.make("named", monkeypatch)
+
+    def test_special_keys_use_the_table_spellings(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        for name in ("BackSpace", "Return", "Escape", "Page_Up", "Page_Down", "Print", "Left"):
+            synth.send_key(name)
+        assert calls == [
+            ["ydotool", "key", "backspace"],
+            ["ydotool", "key", "enter"],
+            ["ydotool", "key", "esc"],
+            ["ydotool", "key", "pageup"],
+            ["ydotool", "key", "pagedown"],
+            ["ydotool", "key", "sysrq"],
+            ["ydotool", "key", "left"],
+        ]
+
+    def test_space_is_the_literal_space_character(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("space")
+        assert calls == [["ydotool", "key", " "]]
+
+    def test_letter_and_chords(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("c")
+        synth.send_key("c", modifiers=["ctrl"])
+        synth.send_key("c", modifiers=["ctrl", "shift"])
+        synth.send_key("d", modifiers=["win"])
+        assert calls == [
+            ["ydotool", "key", "c"],
+            ["ydotool", "key", "ctrl+c"],
+            ["ydotool", "key", "ctrl+shift+c"],
+            ["ydotool", "key", "super+d"],
+        ]
+
+    def test_punctuation_is_the_literal_character_never_a_keysym_name(self, monkeypatch):
+        # "minus" would resolve through its first letter, "m".
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("-", modifiers=["ctrl"])
+        assert calls == [["ydotool", "key", "ctrl+-"]]
+
+    def test_shifted_punctuation_is_shift_plus_the_base_character(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("?")
+        synth.send_key("+", modifiers=["ctrl"])
+        assert calls == [
+            ["ydotool", "key", "shift+/"],
+            ["ydotool", "key", "ctrl+shift+="],
+        ]
+
+    def test_a_key_the_tables_lack_sends_nothing(self, monkeypatch):
+        # Table_FunctionKeys stops at F12; F13 would otherwise resolve as "f".
+        synth, calls = self._make(monkeypatch)
+        synth.send_key("F13")
+        synth.send_key("Hunter2_NoSuchKey")
+        assert calls == []
+
+    def test_modifiers_cannot_be_held_and_say_so_once(self, monkeypatch, caplog):
+        synth, calls = self._make(monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="LinuxKeySynthesizer"):
+            synth.hold_modifier("ctrl")
+            synth.hold_modifier("shift")
+            synth.release_modifier("ctrl")
+            synth.reset_modifier_state()
+        assert calls == []
+        assert len(caplog.records) == 1
+
+    def test_super_is_never_held(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.hold_modifier("win")
+        assert calls == []
+
+    def test_type_has_no_escape_option(self, monkeypatch):
+        # 0.1.x has no --escape and rejects unknown options without typing.
+        synth, calls = self._make(monkeypatch)
+        synth.send_text("--help")
+        assert calls == [["ydotool", "type", "--", "--help"]]
+
+    def test_replace_text(self, monkeypatch):
+        synth, calls = self._make(monkeypatch)
+        synth.replace_text(2, "hi")
+        assert calls == [
+            ["ydotool", "key", "shift+left", "shift+left"],
+            ["ydotool", "type", "--", "hi"],
+        ]
+
+
+class TestLinuxYdotoolFlavourProbe:
+    """``ydotool key --help`` tells 1.x (``<keycode>:<pressed>``) from 0.1.x."""
+
+    HELP_1X = "Syntax: <keycode>:<pressed>\ne.g. 28:1 28:0"
+
+    def _make(self, monkeypatch, outcomes):
+        from src.platform import linux as linux_mod
+
+        calls: list[list[str]] = []
+        seq = iter(outcomes)
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:3] == ["ydotool", "key", "--help"]:
+                assert kw.get("capture") is True
+                return next(seq)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        clock = [1000.0]
+        monkeypatch.setattr(linux_mod, "_run", fake_run)
+        monkeypatch.setattr(linux_mod, "_now", lambda: clock[0])
+        synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
+        synth._tool = "ydotool"
+        return synth, calls, clock
+
+    @staticmethod
+    def _out(stdout="", stderr="", code=0):
+        return subprocess.CompletedProcess(["ydotool"], code, stdout=stdout, stderr=stderr)
+
+    def test_one_x_help_on_stdout_means_raw_and_runs_once(self, monkeypatch):
+        synth, calls, _ = self._make(monkeypatch, [self._out(stdout=self.HELP_1X)])
+        synth.send_key("c")
+        synth.send_key("d")
+        probes = [c for c in calls if c == ["ydotool", "key", "--help"]]
+        assert len(probes) == 1
+        assert calls[1] == ["ydotool", "key", "46:1", "46:0"]
+        assert calls[2] == ["ydotool", "key", "32:1", "32:0"]
+
+    def test_help_on_stderr_counts_too(self, monkeypatch):
+        synth, calls, _ = self._make(monkeypatch, [self._out(stderr=self.HELP_1X)])
+        synth.send_key("c")
+        assert calls[1] == ["ydotool", "key", "46:1", "46:0"]
+
+    def test_zero_point_one_help_means_named_and_is_cached(self, monkeypatch):
+        # 0.1.x prints its usage to stderr and exits -1; that is still a run.
+        usage = "Usage: key [--delay <ms>] ... Each key sequence can be any number of modifiers"
+        synth, calls, _ = self._make(monkeypatch, [self._out(stderr=usage, code=255)])
+        synth.send_key("c", modifiers=["ctrl"])
+        synth.send_key("d")
+        assert calls == [
+            ["ydotool", "key", "--help"],
+            ["ydotool", "key", "ctrl+c"],
+            ["ydotool", "key", "d"],
+        ]
+
+    def test_a_failed_probe_assumes_raw_and_is_not_cached(self, monkeypatch):
+        synth, calls, clock = self._make(
+            monkeypatch, [None, self._out(stderr="Usage: key [--delay <ms>]", code=255)]
+        )
+        synth.send_key("c")
+        assert calls[1] == ["ydotool", "key", "46:1", "46:0"]
+        # Within the retry window the probe is not repeated.
+        synth.send_key("c")
+        assert sum(c == ["ydotool", "key", "--help"] for c in calls) == 1
+        # After it, a probe that now answers decides for good.
+        clock[0] += 31.0
+        synth.send_key("c")
+        assert sum(c == ["ydotool", "key", "--help"] for c in calls) == 2
+        assert calls[-1] == ["ydotool", "key", "c"]
+        synth.send_key("c")
+        assert sum(c == ["ydotool", "key", "--help"] for c in calls) == 2
+
+    def test_xdotool_never_probes(self, monkeypatch):
+        synth, calls, _ = self._make(monkeypatch, [])
+        synth._tool = "xdotool"
+        synth.send_key("c")
+        assert calls == [["xdotool", "key", "--clearmodifiers", "c"]]
+
+
+class TestLinuxTypeTimeout:
+    """A long insert must not be killed at the 2 s default.
+
+    Regression: ydotool 1.x types about 40 ms a character (v1.0.4
+    Client/tool_type.c: 20 ms key delay plus 20 ms hold), so the 2 s kill cut
+    a 50-character insert short with the partial text already on screen.
+    """
+
+    def _timeout_of(self, tool, flavour, text, monkeypatch):
+        synth, calls = _YdotoolFixture.make(flavour, monkeypatch, tool=tool)
+        synth.send_text(text)
+        return synth.kwargs[-1].get("timeout")
+
+    def test_short_text_keeps_the_default(self, monkeypatch):
+        from src.platform import linux as linux_mod
+
+        for tool, flavour in (("ydotool", "raw"), ("ydotool", "named"), ("xdotool", None)):
+            assert (
+                self._timeout_of(tool, flavour, "hello", monkeypatch)
+                == linux_mod._SUBPROCESS_TIMEOUT_S
+            )
+
+    def test_grows_with_length_per_backend(self, monkeypatch):
+        assert self._timeout_of("ydotool", "raw", "x" * 100, monkeypatch) == pytest.approx(6.0)
+        assert self._timeout_of("ydotool", "named", "x" * 100, monkeypatch) == pytest.approx(3.0)
+        assert self._timeout_of("xdotool", None, "x" * 100, monkeypatch) == pytest.approx(3.0)
+
+    def test_is_capped(self, monkeypatch):
+        assert self._timeout_of("ydotool", "raw", "x" * 10000, monkeypatch) == 30.0
+        assert self._timeout_of("xdotool", None, "x" * 10000, monkeypatch) == 30.0
+
+    def test_replace_text_scales_its_type_call(self, monkeypatch):
+        synth, calls = _YdotoolFixture.make("raw", monkeypatch)
+        synth.replace_text(1, "x" * 100)
+        assert synth.kwargs[-1]["timeout"] == pytest.approx(6.0)
+
+    def test_run_honours_the_timeout_it_is_given_and_logs_it(self, monkeypatch, caplog):
+        from src.platform import linux as linux_mod
+
+        seen: dict = {}
+
+        def fake_run(cmd, **kw):
+            seen.update(kw)
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw["timeout"])
+
+        monkeypatch.setattr(linux_mod.subprocess, "run", fake_run)
+        with caplog.at_level(logging.ERROR, logger="LinuxKeySynthesizer"):
+            result = linux_mod._run(["ydotool", "type", "--", "secret"], timeout=7.5)
+        assert result is None
+        assert seen["timeout"] == 7.5
+        assert "7.5" in caplog.records[0].getMessage()
+        assert "secret" not in caplog.records[0].getMessage()
+
+    def test_a_nonzero_exit_is_logged_without_content(self, monkeypatch, caplog):
+        from src.platform import linux as linux_mod
+
+        monkeypatch.setattr(
+            linux_mod.subprocess,
+            "run",
+            lambda cmd, **kw: subprocess.CompletedProcess(cmd, 3, stdout="", stderr=""),
+        )
+        with caplog.at_level(logging.WARNING, logger="LinuxKeySynthesizer"):
+            result = linux_mod._run(["ydotool", "type", "--", "secret"])
+        assert result is not None and result.returncode == 3
+        assert len(caplog.records) == 1
+        assert "secret" not in caplog.records[0].getMessage()
+        assert "ydotool type" in caplog.records[0].getMessage()
+
+
+class TestYdotoolKeycodesMatchInputEventCodes:
+    """Spot-check against literals read from linux/input-event-codes.h."""
+
+    EXPECTED = {
+        "Escape": 1,  # KEY_ESC
+        "1": 2,  # KEY_1
+        "0": 11,  # KEY_0
+        "-": 12,  # KEY_MINUS
+        "BackSpace": 14,  # KEY_BACKSPACE
+        "Tab": 15,  # KEY_TAB
+        "q": 16,  # KEY_Q
+        "Return": 28,  # KEY_ENTER
+        "ctrl": 29,  # KEY_LEFTCTRL
+        "a": 30,  # KEY_A
+        "`": 41,  # KEY_GRAVE
+        "shift": 42,  # KEY_LEFTSHIFT
+        "c": 46,  # KEY_C
+        "/": 53,  # KEY_SLASH
+        "alt": 56,  # KEY_LEFTALT
+        "space": 57,  # KEY_SPACE
+        "Caps_Lock": 58,  # KEY_CAPSLOCK
+        "F1": 59,  # KEY_F1
+        "F10": 68,  # KEY_F10
+        "F11": 87,  # KEY_F11
+        "F12": 88,  # KEY_F12
+        "Print": 99,  # KEY_SYSRQ
+        "Home": 102,  # KEY_HOME
+        "Left": 105,  # KEY_LEFT
+        "Delete": 111,  # KEY_DELETE
+        "super": 125,  # KEY_LEFTMETA
+        "F13": 183,  # KEY_F13
+        "F24": 194,  # KEY_F24
+    }
+
+    def test_literals(self):
+        from src.platform import linux as linux_mod
+
+        for name, code in self.EXPECTED.items():
+            assert linux_mod._YDOTOOL_KEYCODES[name] == code, name
+
+    def test_every_name_the_bridge_can_send_has_a_code(self):
+        from src.keyboard_bridge import KeyboardBridge
+        from src.platform import linux as linux_mod
+
+        for name in KeyboardBridge._SPECIAL_KEY_NAMES.values():
+            assert name in linux_mod._YDOTOOL_KEYCODES, name
+        for ch in linux_mod._CHAR_TO_KEYSYM:
+            base, _ = linux_mod.LinuxKeySynthesizer._split_shift(ch)
+            assert base in linux_mod._YDOTOOL_KEYCODES, ch
 
 
 class TestLinuxRunTimeout:
@@ -596,7 +1083,7 @@ class TestLinuxDiagnosticsNeverCarryTypedText:
         from src.platform import linux as linux_mod
 
         calls: list[list[str]] = []
-        monkeypatch.setattr(linux_mod, "_run", lambda cmd: calls.append(cmd))
+        monkeypatch.setattr(linux_mod, "_run", lambda cmd, **kw: calls.append(cmd))
         synth = self._make_synth(None)
 
         with caplog.at_level(logging.INFO, logger="LinuxKeySynthesizer"):

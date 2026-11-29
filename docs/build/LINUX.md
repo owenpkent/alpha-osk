@@ -46,10 +46,10 @@ they behave under X11 versus Wayland is not obvious:
 
 | Feature | X11 | Wayland | Mechanism |
 |---------|-----|---------|-----------|
-| Atomic prediction replacement (`replace_text`) | ✅ | ✅ | `xdotool key shift+Left…` chord chain; `ydotool --key-down shift` + Left×N + `--key-up shift` |
+| Atomic prediction replacement (`replace_text`) | ✅ | ✅ | `xdotool key shift+Left…` chord chain; `ydotool key` with Shift down, Left×N, Shift up in one call (see *ydotool generations*) |
 | App-switch context reset | ✅ | ❌ | `xdotool getactivewindow` polled every 250 ms; Wayland compositors don't expose focused window to unprivileged clients |
 | Password-field auto privacy mode | ✅ | ✅ (if toolkit speaks AT-SPI) | `gi.repository.Atspi` focus listener, needs `python3-gi` + `gir1.2-atspi-2.0` |
-| Sticky-modifier hold / release | ✅ | ✅ | `xdotool keydown/keyup` or `ydotool key --key-down/--key-up`. **Super/Meta (Win) is never held**: see note below |
+| Sticky-modifier hold / release | ✅ | ✅ (ydotool 1.x only) | `xdotool keydown/keyup`, or `ydotool key <code>:1` / `<code>:0` on 1.x. **Super/Meta (Win) is never held**: see note below |
 | Defensive modifier release on startup | ✅ | ✅ | `LinuxKeySynthesizer.reset_modifier_state()` (see Troubleshooting) |
 | Dictation microphone capture | ✅ | ✅ | `QAudioSource` (QtMultimedia) talking to the host's PipeWire or PulseAudio server; no X11 / Wayland involvement either way |
 
@@ -221,6 +221,24 @@ an unexpected binary, it doesn't skip the check), and updating the hash
 without the URL pins to a version you didn't intend. Compute the new hash by
 downloading the release asset once by hand and hashing it locally; don't
 trust a hash pasted from anywhere other than a file you fetched yourself.
+
+### ydotool generations (Wayland)
+
+Two incompatible programs ship as `ydotool`, and neither has the `--key-down` / `--key-up` options an earlier version of this code used. `LinuxKeySynthesizer._ydotool_mode` runs `ydotool key --help` once on the first key and picks by whether the text contains `<keycode>:<pressed>`. If that probe cannot answer it assumes 1.x and asks again no sooner than 30 s later.
+
+| | 1.x (`v1.0.4`) | 0.1.x (`v0.1.8`) |
+|---|---|---|
+| `key` syntax | raw `<keycode>:<pressed>` pairs, Linux input-event-codes (`_YDOTOOL_KEYCODES`); a chord is one call | `+`-joined names (`ctrl+c`); a few keys need other spellings (`enter`, `esc`, `sysrq`), see `_YDOTOOL_NAMED_SPECIALS` |
+| Held modifiers | yes (`<code>:1`, later `<code>:0`) | no: hold/release is a logged no-op, a modifier only acts inside a chord |
+| `type` | we pass `--escape=0` so backslashes stay literal | no escape option, none passed |
+| Daemon | needs `ydotoold` running | none |
+| F13 to F24 | yes | no (not in its tables), the key is refused and logged |
+
+A key the active generation cannot express is never sent (that would be keycode 0 on 1.x, or the name's first letter on 0.1.x); the log says so without naming the key.
+
+**Long inserts run on the UI thread.** `type` is run synchronously and the keyboard does not respond until it returns. The kill deadline is `max(2 s, 1 s + length x per-character allowance)`, capped at 30 s (0.05 s a character on 1.x, 0.02 s on 0.1.x and xdotool). Typing on a worker thread is a separate change. The synthesizer interface returns nothing, so a timeout or non-zero exit is logged (tool and subcommand only, never the text) and the bridge cannot know that an insert came out short.
+
+None of the ydotool paths has been run against a real compositor from this change; they rest on the upstream source and on tests of the exact arguments (`tests/test_platform.py`).
 
 ---
 
