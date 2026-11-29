@@ -118,12 +118,22 @@ Neither involved Live or a JUCE plugin.
 - **Pipe list sampled every 16 ms for 20 s** with VS Code in front (about 100 polls): the
   set of ten pipes and their instance counts never changed.
 
-So a poll does **not** open a channel. The connection to a provider process is made once and
-reused, and it outlives the app's time in front: pipes existed for nine processes that were
-not in front. Live had been running for minutes and had no UIA pipe at all, which fits a
-channel being created on first contact. Limits: one short capture, a Chromium provider
-rather than JUCE's, and no window was closed during it. Whose connections the nine idle
-pipes are was not established.
+What this establishes: **during the capture, a poll did not open a channel**. alpha-osk
+reused one connection to Chrome for the 7.7 s it was observed.
+
+What it does not establish, and is a hypothesis only:
+
+- **That our connection outlives the app's time in front.** Pipes existed for nine processes
+  that were not in front, but the pipe list never says who the client is, and a server pipe
+  instance can stay available while disconnected. Whether alpha-osk kept its own connection
+  across a foreground switch was not observed.
+- **Whether our next contact with Live would be a first connection or a reconnect.** Live had
+  been running for minutes with no UIA pipe at all, which fits a channel created on first
+  contact, and nothing more.
+
+A passive follow-up would settle both: correlate alpha-osk's client handle, the provider's
+pid, and pipe opens and closes across a foreground switch. Other limits: one short capture,
+a Chromium provider rather than JUCE's, and no window was closed during it.
 
 ### What follows from it (reasoned, not measured)
 
@@ -131,16 +141,20 @@ pipes are was not established.
    TextInputHost run on every Windows 11 machine. Silencing alpha-osk in a DAW removes one
    suspect, it does not make the hang impossible. In the capture above, though, alpha-osk
    was the only process using UI Automation at all.
-2. **The new connection in the dump is most likely a reconnect.** A poll opens nothing while
-   its connection stands, so the `AddChannel` on Live's I/O thread was either a client's first
-   contact with Live or a client whose connection had just been cut. `UiaDisconnectAllProviders`
-   cuts every connection, and JUCE also disconnects each provider as its component is
-   destroyed. A client that asks again within moments would come straight back in. alpha-osk asks again
-   within 200 ms, always.
+2. **The new connection in the dump may be a reconnect.** In the capture a poll opened nothing
+   while its connection stood, so the `AddChannel` on Live's I/O thread was either a client's
+   first contact with Live or a client whose connection had just been cut.
+   `UiaDisconnectAllProviders` cuts every connection, and JUCE also disconnects each provider
+   as its component is destroyed. A client that asks again within moments would come straight
+   back in, and a polling client always asks again soon. How soon is the poll interval **plus
+   the read before it**: the loop reads, then waits 200 ms. Against Chrome that came to 200 to
+   216 ms between reads; against a provider that takes 317 ms to answer (Thunderbird has been
+   measured at that) it is over 500 ms. There is no fixed 200 ms deadline.
 3. **Closing a window is a focus change.** A client that reads on a focus event reads at the
    very moment a plugin tears down. A timer poll is uncorrelated with it: if the unsafe window
-   is `W` ms, a 200 ms poll lands in it about `W / 200` of the time. So "ask only when focus
-   changes" could raise our own odds unless the read is delayed.
+   is `W` ms and reads start every `T` ms (the interval plus the read time, so about 200 for a
+   fast provider and more for a slow one), a poll lands in it about `W / T` of the time. So
+   "ask only when focus changes" could raise our own odds unless the read is delayed.
 4. **A list of DAW names is a guess.** JUCE plugins also load in video editors, OBS,
    notation programs and standalone hosts.
 
@@ -148,8 +162,8 @@ pipes are was not established.
 
 1. Does a `GetFocusedElement` from an MTA client open a new server-side channel in the target
    process each call, or reuse one per process or per window? What closes it?
-   **Measured: one per provider process, reused by every call.** Not documented anywhere
-   found. What closes it is still unknown; it survives the app leaving the foreground.
+   **Measured for one app over 7.7 s: reused by every call.** Not documented anywhere found.
+   What closes it, and whether it survives the app leaving the foreground, are unknown.
 2. Is the `AddChannel_AnyThread` versus `DisconnectAllReadWriteChannels` deadlock a known
    UIAutomationCore issue? **No public report found.** One unanswered hang in
    `UiaDisconnectProvider`, and JUCE's two commits, which treat the call as unsafe in a plugin
@@ -217,11 +231,11 @@ tick, and makes the UIA read only when that pair changed, about 300 ms after the
 a slow heartbeat (2 s or so) for focus that moves inside one window, as it does in a web
 page. The keystroke path keeps asking on demand, so a password field is still caught before
 its first character is learned. Covers every host with no list and cuts UIA traffic to every
-app. With the reconnect reading, its value is the delay and the quiet between changes: a
-cut connection is no longer re-made within 200 ms. Costs: the privacy indicator and the
-focused-element reset can lag by a heartbeat for in-window moves, which touches the timing
-in `CONTEXT_RESET.md`; and typing still reads at keystroke rate. Wants the repro's numbers
-first.
+app. If the reconnect reading is right, its value is the delay and the quiet between
+changes: a cut connection is no longer re-made by the very next poll. Costs: the privacy
+indicator and the focused-element reset can lag by a heartbeat for in-window moves, which
+touches the timing in `CONTEXT_RESET.md`; and typing still reads at keystroke rate. Wants the
+repro's numbers first. **As first built it cost more than that**, see *Decision*.
 
 **D. Hold off after a window in the foreground process is destroyed.** `ShellPopupYielder`'s
 WinEvent hook already receives `EVENT_OBJECT_DESTROY` to `EVENT_OBJECT_HIDE` for every
@@ -243,9 +257,10 @@ silently inside the call. Small; unproven until the repro shows the cut is visib
 unsafe window fall about fivefold, and the privacy indicator and the focused-element reset
 lag by up to a second. A crude version of C.
 
-**Not an option yet: dropping the connection to an app that left the foreground.** The
-standing connections are what a disconnect has to tear down. Whether a client can close one
-(releasing and re-creating the automation object, perhaps) is untested.
+**Not an option yet: dropping the connection to an app that left the foreground.** If our
+connections do stand after an app leaves the foreground (unverified, see *Measured*), they
+are what a disconnect has to tear down. Whether a client can close one (releasing and
+re-creating the automation object, perhaps) is untested.
 
 ## Decision (2026-11-29)
 
@@ -256,3 +271,13 @@ pointer is still read within about half a second and the heartbeat only has to c
 nothing announced. A (the report to Strymon) goes out alongside. D, E and G are not built;
 F waits for the repro. The Live half of test 1 and the repro are still worth running: they
 are what would show whether the reconnect reading is right.
+
+**C was narrowed after review (same day).** The first build went quiet whenever nothing
+announced a change, and the 5 Hz poll turned out to be what several paths relied on: a pill
+tapped after focus moved to another field of the same window was applied to the new field's
+text, dictation could start in a password field before privacy mode caught up, and an editor
+that re-identified its node later than the settle time lost the word in progress. C is now
+**quiet only when the keyboard is idle**: the probe keeps the old rate while the pointer is
+over the keyboard, for the churn grace after our own keystroke, and while dictation runs,
+and a pill tap or a dictation start reads the focused field first. The idle case, pointer in
+the DAW and nobody typing, is the one the hang needs, and it is the one that stays quiet.
