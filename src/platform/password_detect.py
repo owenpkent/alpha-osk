@@ -257,14 +257,44 @@ def shutdown() -> None:
             _logger.debug("Password detector close failed: %s", exc)
 
 
+def _focus_signature() -> tuple[int, int]:
+    """(foreground window, its focused child window): pure user32, no UIA.
+
+    The probe's cheap "did focus move" check, polled every tick.  It cannot
+    see focus moving between two elements of one window (a web page's
+    fields share a window), which is what ``FocusProbe.note_change`` and
+    the heartbeat cover.  ``(hwnd, 0)`` where the thread info is
+    unavailable.  Deliberately no ``except``: the probe reads a signature
+    that raises as "changed", which fails towards asking, where a constant
+    answer here would fail towards silence.
+    """
+    if sys.platform != "win32":
+        return (0, 0)
+    user32 = ctypes.windll.user32
+    hwnd = int(user32.GetForegroundWindow() or 0)
+    if not hwnd:
+        return (0, 0)
+    gti_type = _gui_thread_info_struct()  # built once per process
+    tid = user32.GetWindowThreadProcessId(hwnd, None)
+    if gti_type is None or not tid:
+        return (hwnd, 0)
+    info = gti_type()
+    info.cbSize = ctypes.sizeof(info)
+    if not user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+        return (hwnd, 0)
+    return (hwnd, int(info.hwndFocus or 0))
+
+
 def start_focus_probe(
     on_reading: Optional[Callable[[FocusReading], None]] = None,
 ) -> Optional[FocusProbe]:
     """Windows only: start the thread that owns UI Automation from now on.
 
     The probe builds its own detector on its own thread (its own COM
-    apartment and UIA connection), reads the focused element about five
-    times a second and on request, and hands every reading to
+    apartment and UIA connection), reads the focused element on request,
+    shortly after the foreground window or its focused child window
+    changes, after ``note_change()``, and every couple of seconds
+    otherwise, and hands every reading to
     ``on_reading`` on that thread.  With a probe running the keyboard
     thread must not call ``is_password_field`` or
     ``focused_element_token``: those go through the lazily created
@@ -280,7 +310,12 @@ def start_focus_probe(
     def foreground() -> int:
         return int(user32.GetForegroundWindow() or 0)
 
-    probe = FocusProbe(_create_detector, foreground=foreground, on_reading=on_reading)
+    probe = FocusProbe(
+        _create_detector,
+        foreground=foreground,
+        on_reading=on_reading,
+        signature=_focus_signature,
+    )
     if not probe.start():
         probe.stop()
         return None

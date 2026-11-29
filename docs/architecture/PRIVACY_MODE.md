@@ -39,6 +39,12 @@ Six signals reset the typing context, each catching what the others cannot: (1) 
 - `resetContext` (the slot behind the removed clear-context button) delegates to `_reset_typing_context`.
 - Tests: `TestTabClearsContext`, `TestCursorMotionClearsContext`, `TestOutsideClickClearsContext`, `TestAnOutsideClickThatMovesNoCaretIsLeftAlone`, `TestCaretMoveClearsContext`, `TestAnInterruptedWordIsNotLearned`, `tests/test_pointer.py`.
 
+### The probe reads when something changed
+
+The probe no longer reads at 5 Hz. It reads on request (every keystroke asks first), about `SETTLE_S` (0.3 s) after its in-process signature `(foreground hwnd, hwndFocus from GetGUIThreadInfo)` changed, after `note_change()` (called on an outside click, a context reset and our own keystroke), and every `HEARTBEAT_S` (2 s) otherwise. A signature that keeps flapping is still read by `MAX_SETTLE_S` (1 s). Both settle times stay inside `_FOCUS_CHURN_GRACE_S`, which the churn grace in `CONTEXT_RESET.md` depends on.
+
+Why: the same standing-UIA-client hazard as the audio-host section below (`docs/research/UIA_DISCONNECT_DEADLOCK.md`): a client that asks again within 200 ms always reconnects in the middle of a plugin's teardown. Cost: a focus move inside one window that nothing announced, such as one made from a physical keyboard, is noticed up to 2 s later. A keystroke still asks first, so a password field is still caught before its first character is learned. Tests: `TestTheProbeReadsOnlyWhenSomethingChanged`.
+
 ### Audio plugin hosts get no UI Automation call
 
 On Windows, while an audio plugin host (Ableton Live, Reaper, Cubase, FL Studio and similar, matched by exe basename in `src/platform/foreground_process.py::is_audio_host_exe`) is the foreground app, `_WindowsUIADetector.read_focus` makes no UIA call. It answers the password question with the Win32 `EM_GETPASSWORDCHAR` check, which has no UIA channel, and reports no focus token, so the focused-element reset does not run there.

@@ -260,6 +260,176 @@ class TestTheProbeAlone:
             probe.stop()
 
 
+class Signature:
+    """A signature the test moves by hand (and that can be made to raise)."""
+
+    def __init__(self, value="A") -> None:
+        self.value = value
+        self.raises = False
+
+    def __call__(self):
+        if self.raises:
+            raise RuntimeError("no signature today")
+        return self.value
+
+
+def _wait_for(condition, timeout_s: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return condition()
+
+
+def _sig_probe(det, signature, **kwargs):
+    """A started probe over a signature, with a long heartbeat unless given."""
+    kwargs.setdefault("interval_s", 0.01)
+    kwargs.setdefault("settle_s", 0.05)
+    kwargs.setdefault("max_settle_s", 5.0)
+    kwargs.setdefault("heartbeat_s", 30.0)
+    probe = FocusProbe(lambda: det, foreground=lambda: WINDOW, signature=signature, **kwargs)
+    assert probe.start()
+    assert _wait_for(lambda: det.reads >= 1)  # the first read, taken at once
+    return probe
+
+
+class TestTheProbeReadsOnlyWhenSomethingChanged:
+    def test_a_steady_signature_is_not_read_on_every_tick(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature())
+        try:
+            _settle(0.3)  # about thirty ticks
+            assert det.reads == 1
+        finally:
+            probe.stop()
+
+    def test_the_heartbeat_still_reads_a_steady_signature(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature(), heartbeat_s=0.1)
+        try:
+            assert _wait_for(lambda: det.reads >= 3)
+        finally:
+            probe.stop()
+
+    def test_a_change_is_read_once_and_not_before_it_has_settled(self):
+        det = FakeDetector()
+        sig = Signature()
+        probe = _sig_probe(det, sig, settle_s=0.5)
+        try:
+            sig.value = "B"
+            _settle(0.1)
+            assert det.reads == 1  # not yet: the change has not held still for 0.5 s
+            assert _wait_for(lambda: det.reads == 2)
+            _settle(0.3)
+            assert det.reads == 2  # once, not once per tick
+        finally:
+            probe.stop()
+
+    def test_a_change_that_reverts_before_settling_is_never_read(self):
+        det = FakeDetector()
+        sig = Signature()
+        probe = _sig_probe(det, sig, settle_s=0.5)
+        try:
+            sig.value = "B"
+            _settle(0.1)
+            sig.value = "A"
+            _settle(0.8)
+            assert det.reads == 1
+        finally:
+            probe.stop()
+
+    def test_a_flapping_signature_is_still_read_by_the_ceiling(self):
+        det = FakeDetector()
+        ticks = iter(range(10**9))
+        started = time.monotonic()
+        probe = _sig_probe(det, lambda: next(ticks), settle_s=30.0, max_settle_s=0.2)
+        try:
+            assert _wait_for(lambda: det.reads >= 2)
+            assert time.monotonic() - started >= 0.15  # a floor, not a race
+        finally:
+            probe.stop()
+
+    def test_note_change_reads_once_though_the_signature_is_unchanged(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature())
+        try:
+            probe.note_change()
+            assert _wait_for(lambda: det.reads == 2)
+            _settle(0.3)
+            assert det.reads == 2
+        finally:
+            probe.stop()
+
+    def test_a_stream_of_notes_cannot_starve_the_read(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature(), settle_s=30.0, max_settle_s=0.2)
+        try:
+            deadline = time.monotonic() + 3.0
+            while det.reads < 2 and time.monotonic() < deadline:
+                probe.note_change()
+                time.sleep(0.01)
+            assert det.reads >= 2
+        finally:
+            probe.stop()
+
+    def test_a_read_taken_before_a_note_has_settled_does_not_use_it_up(self):
+        # A keystroke is a request (before the key goes out) and then a
+        # note.  A request for the next key, moments later, must not cancel
+        # the settled read the note asked for: the target may not have
+        # reacted to the first key yet.
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature(), settle_s=0.3)
+        try:
+            probe.note_change()
+            assert probe.request(1.0) is not None
+            assert det.reads == 2  # the request's own read, well inside 0.3 s
+            assert _wait_for(lambda: det.reads == 3)  # and still the settled one
+            _settle(0.2)
+            assert det.reads == 3
+        finally:
+            probe.stop()
+
+    def test_a_request_is_answered_at_once_by_one_read_that_began_after_it(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature())
+        try:
+            asked = time.monotonic()
+            reading = probe.request(1.0)
+            assert reading is not None
+            assert reading.read_at >= asked
+            _settle(0.2)
+            assert det.reads == 2  # the request's read, and no second one
+        finally:
+            probe.stop()
+
+    def test_without_a_signature_every_tick_reads(self):
+        det = FakeDetector()
+        probe = FocusProbe(lambda: det, foreground=lambda: WINDOW, interval_s=0.01)
+        assert probe.start()
+        try:
+            assert _wait_for(lambda: det.reads >= 5)
+        finally:
+            probe.stop()
+
+    def test_a_signature_that_raises_does_not_kill_the_thread(self):
+        det = FakeDetector()
+        sig = Signature()
+        sig.raises = True
+        probe = _sig_probe(det, sig, max_settle_s=0.1)
+        try:
+            assert _wait_for(lambda: det.reads >= 2)  # read as "changed", not skipped
+            assert probe.running
+            sig.raises = False
+            assert probe.request(1.0) is not None
+        finally:
+            probe.stop()
+
+    def test_note_change_is_harmless_with_no_signature_and_when_stopped(self):
+        probe = _probe(FakeDetector())
+        probe.note_change()
+        probe.stop()
+        probe.note_change()
+
+
 class TestStartingTheRealProbe:
     def test_there_is_no_probe_off_windows(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
@@ -301,7 +471,14 @@ def qapp():
 class ProbeHarness:
     """A bridge whose focus probe reads a fake detector on a real thread."""
 
-    def __init__(self, tmp_path: Path, monkeypatch, detector: FakeDetector, probe_window: int):
+    def __init__(
+        self,
+        tmp_path: Path,
+        monkeypatch,
+        detector: FakeDetector,
+        probe_window: int,
+        probe_kwargs: dict | None = None,
+    ):
         self.detector = detector
         self.probe: FocusProbe | None = None
 
@@ -310,7 +487,7 @@ class ProbeHarness:
                 lambda: detector,
                 foreground=lambda: probe_window,
                 on_reading=on_reading,
-                interval_s=10.0,
+                **({"interval_s": 10.0} if probe_kwargs is None else probe_kwargs),
             )
             assert self.probe.start()
             return self.probe
@@ -345,8 +522,10 @@ class ProbeHarness:
 def harness_factory(qapp, tmp_path, monkeypatch):
     made: list[ProbeHarness] = []
 
-    def make(detector: FakeDetector, *, probe_window: int = WINDOW) -> ProbeHarness:
-        h = ProbeHarness(tmp_path, monkeypatch, detector, probe_window)
+    def make(
+        detector: FakeDetector, *, probe_window: int = WINDOW, probe_kwargs: dict | None = None
+    ) -> ProbeHarness:
+        h = ProbeHarness(tmp_path, monkeypatch, detector, probe_window, probe_kwargs)
         made.append(h)
         return h
 
@@ -627,6 +806,88 @@ class TestTheFocusPollReadsTheStoredToken:
         h.bridge._last_own_keystroke_at = reading.read_at - 0.1
         h.bridge._check_foreground_window()
         assert h.bridge._current_word == ""
+
+
+class TestTheBridgeTellsTheProbeWhenFocusMayHaveMoved:
+    @pytest.fixture
+    def watched(self, harness_factory):
+        h = harness_factory(FakeDetector())
+        assert h.probe is not None
+        h.probe.note_change = MagicMock()
+        return h
+
+    def test_an_outside_click_asks_for_a_read(self, watched, monkeypatch):
+        monkeypatch.setattr(kb, "external_click_detected", lambda: True)
+        watched.bridge._check_external_click()
+        watched.probe.note_change.assert_called()
+
+    def test_and_a_quiet_poll_does_not(self, watched, monkeypatch):
+        monkeypatch.setattr(kb, "external_click_detected", lambda: False)
+        watched.bridge._check_external_click()
+        watched.probe.note_change.assert_not_called()
+
+    def test_a_context_reset_asks_for_a_read(self, watched):
+        watched.bridge._reset_typing_context()
+        watched.probe.note_change.assert_called()
+
+    def test_our_own_text_keystroke_asks_for_a_read(self, watched):
+        watched.bridge.pressKey("h")
+        watched.probe.note_change.assert_called()
+
+    def test_a_command_keystroke_asks_too(self, watched):
+        watched.bridge._note_own_keystroke(text=False)
+        watched.probe.note_change.assert_called()
+
+    def test_nothing_calls_it_when_there_is_no_probe(self, watched, monkeypatch):
+        watched.bridge._focus_probe = None
+        monkeypatch.setattr(kb, "external_click_detected", lambda: True)
+        watched.bridge._note_own_keystroke()
+        watched.bridge._reset_typing_context()
+        watched.bridge._check_external_click()
+        watched.probe.note_change.assert_not_called()
+
+
+class TestTheReadAfterAKeystrokeLandsInsideTheChurnGrace:
+    SIGNATURE_PROBE = {
+        "interval_s": 0.01,
+        "signature": lambda: ("steady", 0),
+        "settle_s": 0.05,
+        "max_settle_s": 0.2,
+        "heartbeat_s": 30.0,
+    }
+
+    def _typed_into_an_empty_composer(self, h: ProbeHarness) -> None:
+        assert h.probe is not None
+        assert h.wait_for(lambda: h.probe.latest() is not None)
+        h.detector.token = "empty-composer"
+        assert h.probe.request(0.5) is not None
+        h.bridge._check_foreground_window()  # seeds the baseline
+        h.bridge.pressKey("h")
+        h.detector.token = "composer-with-text"  # the editor node changed under our key
+
+    def test_the_settled_read_is_forgiven_as_churn(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(self.SIGNATURE_PROBE))
+        self._typed_into_an_empty_composer(h)
+        assert h.probe is not None
+        # Nobody asked: the keystroke's own note_change produced this read.
+        assert h.wait_for(
+            lambda: (r := h.probe.latest()) is not None and r.token == "composer-with-text"
+        )
+        reading = h.probe.latest()
+        assert reading is not None
+        assert reading.read_at - h.bridge._last_own_keystroke_at < kb._FOCUS_CHURN_GRACE_S
+        h.bridge._check_foreground_window()
+        assert h.bridge._current_word == "h"
+        assert h.bridge._last_focus_token == "composer-with-text"
+
+    def test_without_the_note_the_read_would_not_come(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(self.SIGNATURE_PROBE))
+        assert h.probe is not None
+        h.probe.note_change = lambda: None  # type: ignore[method-assign]
+        self._typed_into_an_empty_composer(h)
+        _settle(0.4)
+        reading = h.probe.latest()
+        assert reading is not None and reading.token == "empty-composer"
 
 
 class TestShutdownStopsTheProbe:

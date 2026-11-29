@@ -11,11 +11,18 @@ onto a thread of its own.
 
 The probe owns the detector (and so the COM apartment and the UIA
 connection) for the thread's whole life; nothing on the keyboard thread
-touches UIA again.  It takes one :class:`FocusReading` per tick, about
-five times a second, and one more whenever :meth:`FocusProbe.request`
-asks.  Every reading records the foreground window it was taken under
-and the time it was taken, so a consumer can refuse one that belongs to
-another window or predates something it already knows.
+touches UIA again.  It takes a :class:`FocusReading` whenever
+:meth:`FocusProbe.request` asks, and otherwise only when there is a
+reason to: given a ``signature`` (a cheap in-process "where is focus"
+that makes no UIA call) it reads once a change has settled, after
+:meth:`FocusProbe.note_change`, and every ``heartbeat_s`` as a backstop;
+without one it reads every tick.  Asking a host process over UIA five
+times a second kept a standing connection into it and, when a plugin
+inside it tore its UIA connections down, re-asked mid-teardown (see
+``docs/research/UIA_DISCONNECT_DEADLOCK.md``).  Every reading records
+the foreground window it was taken under and the time it was taken, so a
+consumer can refuse one that belongs to another window or predates
+something it already knows.
 
 The contract on the keyboard side:
 
@@ -38,12 +45,20 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Hashable, Optional, Protocol
 
 _logger = logging.getLogger("FocusProbe")
 
-# How often the probe reads on its own, between requests.
+# How often the loop wakes to *look* (and, with no signature, to read).
 DEFAULT_INTERVAL_S = 0.2
+# With a signature: how long a change must hold still before it is read,
+# the longest a flapping change may postpone the read, and the backstop
+# read when nothing has changed.  SETTLE_S and MAX_SETTLE_S both have to
+# stay inside the bridge's _FOCUS_CHURN_GRACE_S (1 s): a read after our own
+# keystroke is only forgiven as editor-node churn when it lands inside it.
+SETTLE_S = 0.3
+MAX_SETTLE_S = 1.0
+HEARTBEAT_S = 2.0
 # How long ``start`` waits for the thread to build its detector.  COM
 # initialisation and ``CoCreateInstance`` take milliseconds; the bound
 # is for a machine where they do not.
@@ -116,6 +131,9 @@ class FocusProbe:
     case ``start`` returns ``False`` and the thread exits.  ``foreground``
     returns the foreground window handle (0 for none).  ``on_reading``
     is called on the probe thread with every reading taken.
+
+    ``signature``, when given, makes the probe read only on a reason (see
+    the module docstring); a signature that raises counts as "changed".
     """
 
     def __init__(
@@ -125,12 +143,20 @@ class FocusProbe:
         foreground: Callable[[], int],
         on_reading: Optional[Callable[[FocusReading], None]] = None,
         interval_s: float = DEFAULT_INTERVAL_S,
+        signature: Optional[Callable[[], Hashable]] = None,
+        settle_s: float = SETTLE_S,
+        max_settle_s: float = MAX_SETTLE_S,
+        heartbeat_s: float = HEARTBEAT_S,
         name: str = "alpha-osk-focus-probe",
     ) -> None:
         self._factory = detector_factory
         self._foreground = foreground
         self._on_reading = on_reading
         self._interval_s = interval_s
+        self._signature = signature
+        self._settle_s = settle_s
+        self._max_settle_s = max_settle_s
+        self._heartbeat_s = heartbeat_s
         self._name = name
         self._cond = threading.Condition()
         self._wake = threading.Event()
@@ -146,6 +172,11 @@ class FocusProbe:
         self._seq = 0
         self._available = False
         self._thread: Optional[threading.Thread] = None
+        # Both under ``_cond``.  A request is cleared where a read begins, so
+        # one that arrives during a read is answered by the next; a note is
+        # cleared only by a read that began ``settle_s`` or more after it.
+        self._requested = False
+        self._noted_at: Optional[float] = None
 
     # ------------------------------------------------------------------ #
     #  Lifecycle
@@ -212,6 +243,7 @@ class FocusProbe:
             # The next read to begin, not the next to complete: a read in
             # flight predates this request (review of PR #246, P1).
             want = self._begun + 1
+            self._requested = True
             self._wake.set()
             deadline = time.monotonic() + timeout_s
             while self._seq < want:
@@ -220,6 +252,17 @@ class FocusProbe:
                     return None
                 self._cond.wait(remaining)
             return self._latest
+
+    def note_change(self) -> None:
+        """Say that focus may have moved in a way the signature cannot see.
+
+        Any thread.  Marks a change pending, restarts the settle clock and
+        wakes the loop; a read follows once it has settled.  Harmless with
+        no signature (every tick reads anyway) or once stopped.
+        """
+        with self._cond:
+            self._noted_at = time.monotonic()
+        self._wake.set()
 
     # ------------------------------------------------------------------ #
     #  The thread
@@ -237,15 +280,18 @@ class FocusProbe:
             self._started.set()
             if detector is None:
                 return
-            while not self._stop.is_set():
-                # Cleared *before* the read: a request that arrives while
-                # the reading is being taken asked for the one after it
-                # (its ``want`` is past this seq), and setting the flag
-                # again makes the wait below return at once.  Cleared
-                # after, that request would sleep a whole interval.
-                self._wake.clear()
-                self._take(detector)
-                self._wake.wait(self._interval_s)
+            if self._signature is None:
+                while not self._stop.is_set():
+                    # Cleared *before* the read: a request that arrives while
+                    # the reading is being taken asked for the one after it
+                    # (its ``want`` is past this seq), and setting the flag
+                    # again makes the wait below return at once.  Cleared
+                    # after, that request would sleep a whole interval.
+                    self._wake.clear()
+                    self._take(detector)
+                    self._wake.wait(self._interval_s)
+            else:
+                self._run_on_change(detector, self._signature)
         finally:
             self._started.set()
             close = getattr(detector, "close", None)
@@ -255,9 +301,58 @@ class FocusProbe:
                 except Exception:
                     _logger.debug("Focus probe detector close failed", exc_info=True)
 
-    def _take(self, detector: Any) -> None:
+    def _run_on_change(self, detector: Any, signature: Callable[[], Hashable]) -> None:
+        """The loop for a probe with a signature: read only for a reason."""
+        read_sig: Any = None  # the signature captured for the last read
+        have_read = False
+        last_read_at = 0.0
+        prev_sig: Any = None
+        stable_since = 0.0  # when the signature (or a note) last moved
+        pending_since: Optional[float] = None
+        while not self._stop.is_set():
+            self._wake.clear()  # before deciding, for the reason given above
+            now = time.monotonic()
+            try:
+                sig: Any = signature()
+                hash(sig)
+            except Exception:
+                sig = object()  # unequal to everything: fail towards reading
+            if not have_read or sig != prev_sig:
+                stable_since = now
+            prev_sig = sig
+            with self._cond:
+                requested = self._requested
+                noted_at = self._noted_at
+            if noted_at is not None:
+                stable_since = max(stable_since, noted_at)
+            pending = noted_at is not None or sig != read_sig
+            if not pending:
+                pending_since = None
+            elif pending_since is None:
+                pending_since = now
+            due = last_read_at + self._heartbeat_s
+            if pending_since is not None:
+                due = min(due, stable_since + self._settle_s, pending_since + self._max_settle_s)
+            if requested or not have_read or now >= due:
+                read_sig, have_read, last_read_at = sig, True, now
+                pending_since = None
+                # A note asks for a read at least ``settle_s`` after it.  A
+                # read that begins sooner (a request, the heartbeat) leaves
+                # it standing: the target may not have reacted yet to the
+                # keystroke or click the note is about, and that later
+                # reading is the one the churn grace needs.
+                settled = noted_at is not None and now >= noted_at + self._settle_s
+                self._take(detector, satisfied_note=noted_at if settled else None)
+                continue
+            self._wake.wait(max(0.0, min(self._interval_s, due - now)))
+
+    def _take(self, detector: Any, satisfied_note: Optional[float] = None) -> None:
         with self._cond:
             self._begun += 1
+            self._requested = False
+            # Only the note this read was taken for; a newer one stands.
+            if satisfied_note is not None and self._noted_at == satisfied_note:
+                self._noted_at = None
         read_at = time.monotonic()
         try:
             hwnd = int(self._foreground() or 0)

@@ -1246,6 +1246,19 @@ class KeyboardBridge(QObject):
         self._keystroke_since_poll = True
         self._keystroke_since_click_poll = True
         self._last_own_keystroke_at = time.monotonic() if text else float("-inf")
+        # The probe reads on a change, not on a clock: a web composer
+        # re-identifies its editor node on the first character, and only a
+        # reading taken within _FOCUS_CHURN_GRACE_S of this keystroke is
+        # forgiven as that churn.  Asked for on every call, commands
+        # included: Ctrl+F or F6 moves focus on purpose, and the new
+        # element should be seen about SETTLE_S later, not at the heartbeat.
+        self._note_focus_may_have_moved()
+
+    def _note_focus_may_have_moved(self) -> None:
+        """Tell the probe to read soon: focus may have moved without a signature."""
+        probe = getattr(self, "_focus_probe", None)
+        if probe is not None:
+            probe.note_change()
 
     def _typed_within_focus_grace(self, at: Optional[float] = None) -> bool:
         """Did one of our own keystrokes land inside ``_FOCUS_CHURN_GRACE_S``?
@@ -6002,6 +6015,9 @@ class KeyboardBridge(QObject):
         self._keystroke_since_click_poll = False
 
         if external_click_detected():
+            # A pointer user moves focus by clicking; the probe's window
+            # signature cannot see a move inside one window.
+            self._note_focus_may_have_moved()
             self._begin_click_settle(caret_before, caret_now)
         elif self._click_settle is not None:
             self._continue_click_settle(caret_now, ours)
@@ -6221,8 +6237,9 @@ class KeyboardBridge(QObject):
         watermark: ``GetForegroundWindow`` reads 0 during an activation
         change, and a fresh "password" reading dropped on that tick must
         still protect the keystroke that follows once its window is in
-        front (the second review of PR #246).  The next reading (at
-        most one probe interval away) settles either case.
+        front (the second review of PR #246).  The next reading settles
+        either case: a request, a settled window change or the 2 s
+        heartbeat, whichever comes first.
         """
         if reading.seq <= self._focus_applied_seq:
             return
@@ -6239,8 +6256,9 @@ class KeyboardBridge(QObject):
         an older one still names the field the user just left.  "After"
         is strict: ``time.monotonic`` ticks every 15.6 ms on Windows under
         Python 3.12, so a reading in the reset's own tick is treated as
-        older, which costs at most one probe interval before the baseline
-        seeds and never seeds it from the old field.  Without a probe, a
+        older, which costs until the next reading (``_reset_typing_context``
+        asks the probe for one, about ``SETTLE_S`` away) before the
+        baseline seeds and never seeds it from the old field.  Without a probe, a
         direct read, timed now.
         """
         probe = self._focus_probe
@@ -6293,6 +6311,9 @@ class KeyboardBridge(QObject):
         # field; the floor keeps it from seeding (see ``_focus_token_for``).
         self._last_focus_token = None
         self._focus_reading_floor = time.monotonic()
+        # Nothing else would produce the reading that re-seeds the baseline
+        # before the probe's heartbeat.
+        self._note_focus_may_have_moved()
         # A reset that lands mid-word leaves the word's opening on screen
         # with nothing tracking it, so what the user types next is a
         # tail.  See _take_lost_prefix for what learning it would cost.
