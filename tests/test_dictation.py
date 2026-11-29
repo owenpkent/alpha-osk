@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import List
 from unittest.mock import MagicMock, patch
@@ -663,6 +664,120 @@ class TestSpeechDuringConnectingIsHeldNotDropped:
         assert b"".join(sock.binary) == b"A" * 10
         assert any("CloseStream" in sent for sent in sock.sent)
         assert stream._flush_timer is not None
+
+
+class TestTheFlushDeadlineAccountsForTheBacklog:
+    """Deepgram takes audio at 1.25x realtime at most, so held speech flushed
+    at connect is still being worked through when the user stops."""
+
+    def test_the_helper(self):
+        from src.dictation.providers import FLUSH_GRACE_MS, flush_deadline_ms
+
+        assert flush_deadline_ms(0.0, 0.0) == FLUSH_GRACE_MS
+        assert flush_deadline_ms(8.0, 0.0) == FLUSH_GRACE_MS + 6400
+        # 4 s of live audio since the flush works off 1 s of the backlog.
+        assert flush_deadline_ms(8.0, 4.0) == FLUSH_GRACE_MS + 5600
+        assert flush_deadline_ms(8.0, 40.0) == FLUSH_GRACE_MS
+        assert flush_deadline_ms(0.0, 12.0) == FLUSH_GRACE_MS
+
+    def test_a_stop_during_connecting_with_eight_seconds_held(self, stream):
+        from src.dictation.providers import FLUSH_GRACE_MS
+
+        stream.start()
+        sock = _FakeSocket.last
+        stream.send_audio(b"\x01\x00" * (16_000 * 8))
+        stream.finish()
+        sock.connected.emit()
+        timer = stream._flush_timer
+        assert timer is not None
+        assert 6400 < timer.interval() - FLUSH_GRACE_MS + 1
+        assert timer.interval() > 6500
+        assert timer.interval() <= FLUSH_GRACE_MS + 8000
+
+    def test_a_healthy_acknowledgement_at_six_and_a_half_seconds_is_no_timeout(self, stream):
+        failures: List[str] = []
+        closes: List[int] = []
+        stream.failed.connect(failures.append)
+        stream.closed.connect(lambda: closes.append(1))
+        stream.start()
+        sock = _FakeSocket.last
+        stream.send_audio(b"\x01\x00" * (16_000 * 8))
+        stream.finish()
+        sock.connected.emit()
+        # The old 5 s timer would have fired by now; this one has not.
+        assert stream._flush_timer.interval() > 6500
+        sock.textMessageReceived.emit(_metadata())
+        sock.disconnected.emit()
+        assert failures == []
+        assert closes == [1]
+
+    def test_nothing_held_keeps_the_plain_grace(self, stream):
+        from src.dictation.providers import FLUSH_GRACE_MS
+
+        stream.start()
+        _FakeSocket.last.connected.emit()
+        stream.finish()
+        assert stream._flush_timer.interval() == FLUSH_GRACE_MS
+
+
+class _WriteFails(_FakeSocket):
+    """A socket whose first binary write reports a network error from inside
+    the write, as Qt can."""
+
+    def sendBinaryMessage(self, data):
+        from PySide6.QtNetwork import QAbstractSocket
+
+        self.binary.append(bytes(data))
+        if len(self.binary) == 1:
+            self._impl.errorOccurred.emit(QAbstractSocket.SocketError.NetworkError)
+        return len(data)
+
+
+class TestAWriteThatFailsTearsTheStreamDownForGood:
+    @pytest.fixture
+    def broken(self, qapp, monkeypatch):
+        import PySide6.QtWebSockets
+
+        monkeypatch.setattr(PySide6.QtWebSockets, "QWebSocket", _WriteFails)
+        # Qt prints an exception raised in a slot and carries on, so the
+        # hook is the only place it shows.
+        self.raised: List[object] = []
+        monkeypatch.setattr(sys, "excepthook", lambda *exc: self.raised.append(exc))
+        stream = DeepgramStream("k" * 40)
+        self.failures: List[str] = []
+        self.opened: List[int] = []
+        stream.failed.connect(self.failures.append)
+        stream.opened.connect(lambda: self.opened.append(1))
+        return stream
+
+    def test_two_held_chunks_stop_after_the_first_write(self, broken):
+        from src.dictation.providers import PENDING_AUDIO_CHUNK_BYTES
+
+        broken.start()
+        broken.send_audio(b"x" * (PENDING_AUDIO_CHUNK_BYTES * 2))
+        _WriteFails.last.connected.emit()
+        assert self.raised == []
+        assert len(_WriteFails.last.binary) == 1
+        assert len(self.failures) == 1
+        assert self.opened == []
+
+    def test_one_chunk_and_a_pending_stop_sends_no_close_stream(self, broken):
+        broken.start()
+        broken.send_audio(b"x" * 100)
+        broken.finish()
+        _WriteFails.last.connected.emit()
+        assert self.raised == []
+        assert _WriteFails.last.sent == []
+        assert broken._flush_timer is None
+        assert len(self.failures) == 1
+        assert self.opened == []
+
+    def test_one_chunk_no_stop_fails_once_and_never_opens(self, broken):
+        broken.start()
+        broken.send_audio(b"x" * 100)
+        _WriteFails.last.connected.emit()
+        assert len(self.failures) == 1
+        assert self.opened == []
 
 
 class TestTheRunLifecycle:

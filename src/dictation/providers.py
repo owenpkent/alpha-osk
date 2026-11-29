@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -60,9 +61,32 @@ CONNECT_TIMEOUT_MS = 10000
 #: connect window: past that the run is called off anyway, and the oldest
 #: audio is dropped first if it ever overflows.
 MAX_PENDING_AUDIO_BYTES = CONNECT_TIMEOUT_MS * SAMPLE_RATE * CHANNELS * SAMPLE_BYTES // 1000
-#: The held audio goes out in pieces of a quarter second, the size of
-#: ordinary streamed chunks, never as one message of up to ten seconds.
+#: The held audio goes out in pieces of a quarter second (live capture
+#: sends 100 ms chunks, so a few of them), never as one message of up to
+#: ten seconds, which could pass a frame limit.
 PENDING_AUDIO_CHUNK_BYTES = SAMPLE_RATE * CHANNELS * SAMPLE_BYTES // 4
+
+#: Deepgram's documented ceiling: "Deepgram allows audio to be streamed at a
+#: maximum of 1.25x realtime" (docs: recovering from connection errors and
+#: timeouts when live streaming audio).  Held speech flushed at connect is a
+#: backlog the service works through at this rate, so a stop soon after must
+#: wait for it as well as for the usual flush.
+SERVICE_MAX_RATE = 1.25
+#: Live audio arrives at realtime, so it gains only the difference.
+LIVE_RATE = 1.0
+_BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_BYTES
+
+
+def flush_deadline_ms(held_seconds: float, since_flush_s: float) -> int:
+    """How long to wait for the flush: the grace plus the backlog still queued.
+
+    `held_seconds` of audio went out at connect; `since_flush_s` later (live
+    audio streaming at 1x, so the service gained 0.25x) the user stopped, and
+    from then the rest clears at 1.25x.  Finite because the hold is capped.
+    """
+    outstanding = max(0.0, held_seconds - (SERVICE_MAX_RATE - LIVE_RATE) * since_flush_s)
+    return FLUSH_GRACE_MS + int(outstanding / SERVICE_MAX_RATE * 1000)
+
 
 FLUSH_TIMEOUT_MESSAGE = (
     "The dictation service did not finish in time: the last phrase may be missing."
@@ -130,6 +154,8 @@ class DeepgramStream(TranscriptionStream):
         self._connect_timer: Any = None
         self._connected = False
         self._pending = bytearray()
+        self._backlog_seconds = 0.0
+        self._backlog_flushed_at = 0.0
         self._finishing = False
         self._flush_acknowledged = False
         self._reported = False
@@ -234,12 +260,18 @@ class DeepgramStream(TranscriptionStream):
         self._send_close_stream()
 
     def _send_close_stream(self) -> None:
+        socket = self._socket
         try:
-            self._socket.sendTextMessage(json.dumps({"type": "CloseStream"}))
+            socket.sendTextMessage(json.dumps({"type": "CloseStream"}))
         except RuntimeError:  # pragma: no cover
             self.abort()
             return
-        self._flush_timer = self._single_shot(FLUSH_GRACE_MS, self._on_flush_timeout)
+        if self._socket is not socket:  # the write failed and tore us down
+            return
+        since = time.monotonic() - self._backlog_flushed_at if self._backlog_seconds else 0.0
+        self._flush_timer = self._single_shot(
+            flush_deadline_ms(self._backlog_seconds, since), self._on_flush_timeout
+        )
 
     def _on_flush_timeout(self) -> None:
         # Whatever finals arrived before now have already been emitted; what
@@ -292,13 +324,22 @@ class DeepgramStream(TranscriptionStream):
         # Held speech goes out first and in order, before `opened` and
         # before any chunk captured after it.
         held, self._pending = bytes(self._pending), bytearray()
+        socket = self._socket
+        self._backlog_seconds = len(held) / _BYTES_PER_SECOND
+        self._backlog_flushed_at = time.monotonic()
         try:
             for start in range(0, len(held), PENDING_AUDIO_CHUNK_BYTES):
-                self._socket.sendBinaryMessage(held[start : start + PENDING_AUDIO_CHUNK_BYTES])
+                socket.sendBinaryMessage(held[start : start + PENDING_AUDIO_CHUNK_BYTES])
+                if self._socket is not socket:
+                    # A failed write reports its error from inside the call,
+                    # and that handler has already torn the stream down.
+                    return
         except RuntimeError:  # pragma: no cover - socket torn down mid-send
             pass
         if self._finishing:
             self._send_close_stream()
+            if self._socket is not socket:
+                return
         self.opened.emit()
 
     def _on_disconnected(self) -> None:

@@ -10,6 +10,7 @@ All notable changes to Alpha-OSK are documented in this file.
 - **Restoring a backup no longer loses what you just learned.** Before replacing your data, the keyboard saves a safety copy so you can undo the restore, but that copy was made from the last saved model, so words learned since then were in neither the copy nor the restored data. The current model is now saved first, so the safety copy includes it.
 - **A dictation that cannot start no longer leaves the microphone on.** If the speech service failed the instant you clicked the microphone, the keyboard reported the error and then opened the microphone anyway. It now stays off.
 - **The first words you say are no longer lost.** Speech spoken while dictation was still connecting was dropped, so every run lost its first moment. It is now held and sent as soon as the connection is up (and discarded if you turn on privacy mode first).
+- **A dictation the speech service never answers now says so.** With History off, a run that timed out with nothing transcribed went back to idle without a word. It now shows the message. A short stop after a long wait to connect also gets time to finish.
 - **A dropped connection no longer discards your recording.** If the speech service hung up in the middle of a run, a recording with no finished text was thrown away without a word. It is now saved in History with a message, and any finished text is typed as if you had stopped.
 
 ## [2.0.0] (2026-11-20)

@@ -489,6 +489,21 @@ class TestAFailedRunKeepsWhatWasHeard:
         assert spy.errors == ["Dictation stopped: the connection was lost."]
         assert history.entries() == []
 
+    def test_a_flush_timeout_after_real_audio_is_reported_even_with_history_off(
+        self, qapp, monkeypatch, claude, history
+    ):
+        from src.dictation.providers import FLUSH_TIMEOUT_MESSAGE
+
+        ctl = _make_controller(qapp, monkeypatch, claude, history, history_enabled=False)
+        spy = _Spy(ctl)
+        ctl.start()
+        _FakeStream.last.opened.emit()
+        self._spoken_audio(ctl, seconds=3.0)
+        ctl.stop()
+        _FakeStream.last.failed.emit(FLUSH_TIMEOUT_MESSAGE)
+        assert spy.errors == [FLUSH_TIMEOUT_MESSAGE]
+        assert ctl.state is DictationState.IDLE
+
     def test_a_flush_timeout_on_an_empty_run_is_silent(self, qapp, monkeypatch, claude, history):
         from src.dictation.providers import FLUSH_TIMEOUT_MESSAGE
 
