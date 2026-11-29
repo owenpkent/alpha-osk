@@ -18,6 +18,7 @@ All notable changes to Alpha-OSK are documented in this file.
 - **Backspacing into a word after a slash, hyphen or at sign keeps the first part.** After `folder/hel`, a space and a Backspace, tapping a suggestion replaced the whole `folder/hel`. Only `hel` is replaced now.
 - **Backspacing over a full stop works on the right word.** After `hello.`, backspacing the full stop and typing a letter left the keyboard unaware of `hello`, so a suggestion was typed straight after it.
 - **A word you type once is learned once.** At every Space the keyboard handed the whole sentence so far back to the learner, so each word was counted again for every word typed after it. A made-up word typed a single time could be learned permanently in one long sentence, and words and word pairs near the start of a sentence were over-counted. Each word is now counted once, when you finish it, with the words before it used only as context. A new word therefore takes three separate typings to be learned, as it was always meant to, where one long sentence used to be enough.
+- **The keyboard keeps out of music software's way.** A freeze in Ableton Live when a plugin window closed was traced to a fault in the plugin, and the keyboard's password check is its likely trigger. While a music program such as Ableton Live, Reaper, Cubase or FL Studio is in front, the keyboard now uses a simpler check that leaves that part of Windows alone. A password box that a plugin draws itself is not detected there; the Learning switch still works.
 
 ## [2.0.0] (2026-11-20)
 
