@@ -218,7 +218,9 @@ def _unplug_the_live_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.keyboard_bridge.is_password_field", lambda: False)
     monkeypatch.setattr("src.keyboard_bridge.external_click_detected", lambda: False)
     monkeypatch.setattr("src.keyboard_bridge.caret_position_token", lambda: None)
-    monkeypatch.setattr("src.keyboard_bridge.start_focus_probe", lambda on_reading=None: None)
+    monkeypatch.setattr(
+        "src.keyboard_bridge.start_focus_probe", lambda on_reading=None, awake=None: None
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -234,7 +236,9 @@ def _no_real_focus_probe_anywhere():
     patches of the same name still win inside their test.
     """
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("src.keyboard_bridge.start_focus_probe", lambda on_reading=None: None)
+        mp.setattr(
+            "src.keyboard_bridge.start_focus_probe", lambda on_reading=None, awake=None: None
+        )
         yield
 
 

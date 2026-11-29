@@ -109,3 +109,29 @@ class TestPressDetection:
     def test_an_unreadable_state_counts_as_nothing(self, monkeypatch):
         self._states(monkeypatch, [None])
         assert pointer._left_button_pressed_since_last_call() is False
+
+
+class TestPointerIsOverOwnWindow:
+    def test_our_own_window_is_true(self, monkeypatch):
+        monkeypatch.setattr(pointer, "_pid_under_cursor", lambda: os.getpid())
+        assert pointer.pointer_is_over_own_window() is True
+
+    def test_another_process_is_false(self, monkeypatch):
+        monkeypatch.setattr(pointer, "_pid_under_cursor", lambda: os.getpid() + 1)
+        assert pointer.pointer_is_over_own_window() is False
+
+    def test_an_unknown_owner_is_false(self, monkeypatch):
+        monkeypatch.setattr(pointer, "_pid_under_cursor", lambda: None)
+        assert pointer.pointer_is_over_own_window() is False
+
+    def test_a_failure_is_false(self, monkeypatch):
+        def boom():
+            raise OSError("no desktop")
+
+        monkeypatch.setattr(pointer, "_pid_under_cursor", boom)
+        assert pointer.pointer_is_over_own_window() is False
+
+    def test_off_windows_is_false(self, monkeypatch):
+        monkeypatch.setattr(pointer, "_IS_WINDOWS", False)
+        monkeypatch.setattr(pointer, "_pid_under_cursor", lambda: os.getpid())
+        assert pointer.pointer_is_over_own_window() is False

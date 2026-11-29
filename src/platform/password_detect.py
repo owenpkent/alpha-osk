@@ -62,6 +62,7 @@ from typing import Any, Callable, Optional, Protocol
 
 from .focus_probe import FocusProbe, FocusReading
 from .foreground_process import is_audio_host_exe, owning_exe_name
+from .pointer import pointer_is_over_own_window
 
 _logger = logging.getLogger("PasswordDetect")
 
@@ -287,15 +288,19 @@ def _focus_signature() -> tuple[int, int]:
 
 def start_focus_probe(
     on_reading: Optional[Callable[[FocusReading], None]] = None,
+    awake: Optional[Callable[[], bool]] = None,
 ) -> Optional[FocusProbe]:
     """Windows only: start the thread that owns UI Automation from now on.
 
     The probe builds its own detector on its own thread (its own COM
-    apartment and UIA connection), reads the focused element on request,
-    shortly after the foreground window or its focused child window
-    changes, after ``note_change()``, and every couple of seconds
-    otherwise, and hands every reading to
-    ``on_reading`` on that thread.  With a probe running the keyboard
+    apartment and UIA connection) and hands every reading to
+    ``on_reading`` on that thread.  It reads five times a second while the
+    keyboard may be about to be used (the pointer is over one of our
+    windows, or the caller's ``awake`` says so), and otherwise only on
+    request, shortly after the foreground window or its focused child
+    window changes, after ``note_change()``, and every couple of seconds.
+    ``awake`` runs on the probe thread and must read plain attributes
+    only.  With a probe running the keyboard
     thread must not call ``is_password_field`` or
     ``focused_element_token``: those go through the lazily created
     module detector, which would be a second connection on the UI
@@ -310,11 +315,15 @@ def start_focus_probe(
     def foreground() -> int:
         return int(user32.GetForegroundWindow() or 0)
 
+    def keyboard_in_use() -> bool:
+        return pointer_is_over_own_window() or (awake is not None and awake())
+
     probe = FocusProbe(
         _create_detector,
         foreground=foreground,
         on_reading=on_reading,
         signature=_focus_signature,
+        awake=keyboard_in_use,
     )
     if not probe.start():
         probe.stop()

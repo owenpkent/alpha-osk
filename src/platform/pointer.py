@@ -86,6 +86,21 @@ def external_click_detected() -> bool:
         return False
 
 
+def pointer_is_over_own_window() -> bool:
+    """Whether the pointer is over a window of this process.
+
+    The focus probe's "the user may be about to tap a key or a pill"
+    signal.  Same lookup as the outside-click check, so no second set of
+    ctypes types; False off Windows and whenever the owner is unknown.
+    """
+    if not _IS_WINDOWS:
+        return False
+    try:
+        return _pid_under_cursor() == os.getpid()
+    except Exception:
+        return False
+
+
 def _left_button_pressed_since_last_call() -> bool:
     """Detect a left-button press from the high bit alone, as an edge.
 

@@ -6,7 +6,7 @@ All notable changes to Alpha-OSK are documented in this file.
 
 ### Fixed
 - **The keyboard keeps out of music software's way.** A freeze in Ableton Live when a plugin window closed was traced to a fault in the plugin, and the keyboard's password check is its likely trigger. While a music program such as Ableton Live, Reaper, Cubase or FL Studio is in front, the keyboard now uses a simpler check that leaves that part of Windows alone. A password box that a plugin draws itself is not detected there; the Learning switch still works.
-- **The keyboard asks Windows about the focused text box less often.** It used to check five times a second, whether or not anything had changed. It now checks when you type, shortly after you switch windows or click, and every couple of seconds otherwise. This is meant to keep the keyboard from interfering with programs that are sensitive to being asked constantly, such as some music software. Moving between boxes with a physical keyboard can take up to two seconds to be noticed.
+- **The keyboard checks the focused text box less often when it is not in use.** It used to check five times a second all the time; it now does so only while you are using it, and every couple of seconds otherwise.
 
 ## [2.0.0] (2026-11-20)
 

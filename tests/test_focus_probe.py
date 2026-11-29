@@ -441,6 +441,91 @@ class TestTheProbeReadsOnlyWhenSomethingChanged:
         probe.note_change()
 
 
+class _TimedDetector(FakeDetector):
+    """Records when each read began and ended."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.spans: list[tuple[float, float]] = []
+
+    def read_focus(self):
+        began = time.monotonic()
+        try:
+            return super().read_focus()
+        finally:
+            self.spans.append((began, time.monotonic()))
+
+
+class TestTheProbeStaysAwakeWhileTheKeyboardMayBeUsed:
+    def test_awake_reads_every_tick(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature(), awake=lambda: True)
+        try:
+            assert _wait_for(lambda: det.reads >= 8)
+        finally:
+            probe.stop()
+
+    def test_not_awake_is_quiet(self):
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature(), awake=lambda: False)
+        try:
+            _settle(0.3)
+            assert det.reads == 1
+        finally:
+            probe.stop()
+
+    def test_the_tick_it_turns_true_reads_at_once_with_no_settle(self):
+        det = FakeDetector()
+        flag = {"awake": False}
+        # settle_s is huge, so a settled read cannot be what answers; the
+        # interval is long, so only the waking tick can read promptly.
+        probe = _sig_probe(
+            det, Signature(), awake=lambda: flag["awake"], interval_s=1.0, settle_s=60.0
+        )
+        try:
+            flag["awake"] = True
+            probe._wake.set()  # the loop would notice at its next tick anyway
+            began = time.monotonic()
+            assert _wait_for(lambda: det.reads >= 2, timeout_s=2.0)
+            assert time.monotonic() - began < 0.7  # a full interval would be 1.0
+        finally:
+            probe.stop()
+
+    def test_an_awake_that_raises_counts_as_awake(self):
+        def boom() -> bool:
+            raise RuntimeError("no answer")
+
+        det = FakeDetector()
+        probe = _sig_probe(det, Signature(), awake=boom)
+        try:
+            assert _wait_for(lambda: det.reads >= 6)
+            assert probe.running
+        finally:
+            probe.stop()
+
+    def test_a_slow_detector_leaves_an_idle_gap_after_the_heartbeat(self):
+        # The heartbeat is measured from the end of the last read: a
+        # detector slower than it used to be asked again at once.
+        det = _TimedDetector(delay_s=0.15)
+        probe = _sig_probe(det, Signature(), heartbeat_s=0.1)
+        try:
+            assert _wait_for(lambda: len(det.spans) >= 4, timeout_s=5.0)
+            gaps = [det.spans[i + 1][0] - det.spans[i][1] for i in range(1, 3)]
+            assert min(gaps) >= 0.08, gaps
+        finally:
+            probe.stop()
+
+    def test_and_after_an_awake_tick_too(self):
+        det = _TimedDetector(delay_s=0.15)
+        probe = _sig_probe(det, Signature(), awake=lambda: True, interval_s=0.1)
+        try:
+            assert _wait_for(lambda: len(det.spans) >= 4, timeout_s=5.0)
+            gaps = [det.spans[i + 1][0] - det.spans[i][1] for i in range(1, 3)]
+            assert min(gaps) >= 0.08, gaps
+        finally:
+            probe.stop()
+
+
 class TestStartingTheRealProbe:
     def test_there_is_no_probe_off_windows(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
@@ -492,12 +577,16 @@ class ProbeHarness:
     ):
         self.detector = detector
         self.probe: FocusProbe | None = None
+        # Stands in for the pointer being over one of our windows, the
+        # third awake source ``start_focus_probe`` ORs with the bridge's.
+        self.pointer_over = False
 
-        def start(on_reading=None):
+        def start(on_reading=None, awake=None):
             self.probe = FocusProbe(
                 lambda: detector,
                 foreground=lambda: probe_window,
                 on_reading=on_reading,
+                awake=lambda: bool(awake is not None and awake()) or self.pointer_over,
                 **({"interval_s": 10.0} if probe_kwargs is None else probe_kwargs),
             )
             assert self.probe.start()
@@ -841,13 +930,30 @@ class TestTheBridgeTellsTheProbeWhenFocusMayHaveMoved:
         watched.bridge._reset_typing_context()
         watched.probe.note_change.assert_called()
 
-    def test_our_own_text_keystroke_asks_for_a_read(self, watched):
-        watched.bridge.pressKey("h")
-        watched.probe.note_change.assert_called()
+    def test_a_keystroke_keeps_the_probe_awake_instead_of_noting(self, watched):
+        bridge = watched.bridge
+        assert not bridge._probe_should_be_awake()
+        bridge.pressKey("h")
+        assert bridge._probe_should_be_awake()
+        watched.probe.note_change.assert_not_called()
+        # The window outlasts the churn grace by more than a probe interval.
+        assert kb._PROBE_AWAKE_AFTER_KEY_S >= kb._FOCUS_CHURN_GRACE_S + 0.2
 
-    def test_a_command_keystroke_asks_too(self, watched):
+    def test_a_command_keystroke_keeps_it_awake_too(self, watched):
         watched.bridge._note_own_keystroke(text=False)
-        watched.probe.note_change.assert_called()
+        assert watched.bridge._probe_should_be_awake()
+
+    def test_the_awake_window_ends(self, watched):
+        watched.bridge._probe_awake_until = time.monotonic() - 0.01
+        assert not watched.bridge._probe_should_be_awake()
+
+    def test_dictation_keeps_it_awake_until_it_is_idle(self, watched):
+        bridge = watched.bridge
+        for state in ("connecting", "listening", "finishing", "polishing"):
+            bridge._on_dictation_state(state)
+            assert bridge._probe_should_be_awake(), state
+        bridge._on_dictation_state("idle")
+        assert not bridge._probe_should_be_awake()
 
     def test_nothing_calls_it_when_there_is_no_probe(self, watched, monkeypatch):
         watched.bridge._focus_probe = None
@@ -858,47 +964,218 @@ class TestTheBridgeTellsTheProbeWhenFocusMayHaveMoved:
         watched.probe.note_change.assert_not_called()
 
 
+QUIET_PROBE = {
+    "interval_s": 0.02,
+    "signature": lambda: ("steady", 0),
+    "settle_s": 0.05,
+    "max_settle_s": 0.2,
+    "heartbeat_s": 30.0,
+}
+
+
+def _go_quiet(h: ProbeHarness) -> None:
+    """End every awake source and let the probe loop notice it."""
+    h.pointer_over = False
+    h.bridge._probe_awake_until = 0.0
+    h.bridge._dictation_awake = False
+    _settle(0.1)
+
+
+def _seeded(h: ProbeHarness, token: str = "field-A") -> None:
+    assert h.probe is not None
+    h.detector.token = token
+    assert h.probe.request(0.5) is not None
+    h.bridge._check_foreground_window()  # seeds the focus baseline
+
+
 class TestTheReadAfterAKeystrokeLandsInsideTheChurnGrace:
-    SIGNATURE_PROBE = {
-        "interval_s": 0.01,
-        "signature": lambda: ("steady", 0),
-        "settle_s": 0.05,
-        "max_settle_s": 0.2,
-        "heartbeat_s": 30.0,
-    }
+    """The probe stays awake through the grace, so a late churn is still read in it."""
 
     def _typed_into_an_empty_composer(self, h: ProbeHarness) -> None:
-        assert h.probe is not None
-        assert h.wait_for(lambda: h.probe.latest() is not None)
-        h.detector.token = "empty-composer"
-        assert h.probe.request(0.5) is not None
-        h.bridge._check_foreground_window()  # seeds the baseline
+        _seeded(h, "empty-composer")
         h.bridge.pressKey("h")
+        # Later than the probe's settle time, still inside the grace; the
+        # signature never moves (one window, one focused child).
+        _settle(0.12)
         h.detector.token = "composer-with-text"  # the editor node changed under our key
 
-    def test_the_settled_read_is_forgiven_as_churn(self, harness_factory):
-        h = harness_factory(FakeDetector(), probe_kwargs=dict(self.SIGNATURE_PROBE))
+    def test_a_runtime_id_that_changes_after_the_settle_time_is_forgiven(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
         self._typed_into_an_empty_composer(h)
         assert h.probe is not None
-        # Nobody asked: the keystroke's own note_change produced this read.
+        # Nobody asked: the awake probe took this read.
         assert h.wait_for(
             lambda: (r := h.probe.latest()) is not None and r.token == "composer-with-text"
         )
         reading = h.probe.latest()
         assert reading is not None
+        # Judged by the reading's own time against the real 1 s grace; the
+        # reading came within a probe interval of the change, so the margin
+        # is the grace itself, not a race against prediction-update time.
         assert reading.read_at - h.bridge._last_own_keystroke_at < kb._FOCUS_CHURN_GRACE_S
         h.bridge._check_foreground_window()
         assert h.bridge._current_word == "h"
         assert h.bridge._last_focus_token == "composer-with-text"
 
-    def test_without_the_note_the_read_would_not_come(self, harness_factory):
-        h = harness_factory(FakeDetector(), probe_kwargs=dict(self.SIGNATURE_PROBE))
-        assert h.probe is not None
-        h.probe.note_change = lambda: None  # type: ignore[method-assign]
+    def test_a_quiet_probe_would_not_have_read_it(self, harness_factory, monkeypatch):
+        monkeypatch.setattr(kb, "_PROBE_AWAKE_AFTER_KEY_S", 0.0)
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
         self._typed_into_an_empty_composer(h)
-        _settle(0.4)
+        _settle(0.3)
+        assert h.probe is not None
         reading = h.probe.latest()
         assert reading is not None and reading.token == "empty-composer"
+
+
+class TestAPillTapChecksTheFieldItIsAbout:
+    """Two fields of one window share a signature; the tap must not trust a stale bar."""
+
+    def _typed_hel_in_field_a(self, h: ProbeHarness) -> None:
+        _seeded(h, "field-A")
+        for key in "hel":
+            h.bridge.pressKey(key)
+        h.bridge._predictions = ["hello"]
+        h.bridge._last_own_keystroke_at = float("-inf")  # past the churn grace
+        _go_quiet(h)
+        h.bridge._synth.reset_mock()
+
+    def _nothing_was_sent(self, h: ProbeHarness) -> None:
+        synth = h.bridge._synth
+        assert not synth.send_text.called
+        assert not synth.send_key.called
+        assert not synth.replace_text.called
+
+    @pytest.mark.parametrize("compat", [False, True])
+    def test_a_move_into_another_field_sends_nothing(self, harness_factory, monkeypatch, compat):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        self._typed_hel_in_field_a(h)
+        monkeypatch.setattr(h.bridge, "_in_compat_mode", lambda: compat)
+        h.detector.token = "field-B"  # unannounced: no click seen, signature unchanged
+        h.bridge.pressPrediction("hello")
+        self._nothing_was_sent(h)
+        assert h.bridge._current_word == ""
+        assert h.bridge._predictions == []
+
+    @pytest.mark.parametrize("compat", [False, True])
+    def test_and_with_no_move_the_pill_is_inserted(self, harness_factory, monkeypatch, compat):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        self._typed_hel_in_field_a(h)
+        monkeypatch.setattr(h.bridge, "_in_compat_mode", lambda: compat)
+        h.bridge.pressPrediction("hello")
+        assert h.bridge._synth.send_text.called or h.bridge._synth.send_key.called
+
+    def test_editing_a_pill_checks_too(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        self._typed_hel_in_field_a(h)
+        h.detector.token = "field-B"
+        h.bridge.editPrediction("hello", "Hello")
+        self._nothing_was_sent(h)
+
+    def test_a_token_pill_checks_too(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        self._typed_hel_in_field_a(h)
+        h.bridge._token_pill_words = {"hello"}
+        h.detector.token = "field-B"
+        h.bridge.pressPrediction("hello")
+        self._nothing_was_sent(h)
+
+
+class _FakeDictation:
+    def __init__(self, active: bool = False) -> None:
+        self.active = active
+        self.toggle = MagicMock()
+        self.cancel = MagicMock()
+
+
+class TestADictationStartChecksThePasswordFieldFirst:
+    def _quiet_with(self, h: ProbeHarness, controller: _FakeDictation) -> None:
+        h.bridge._dictation = controller  # type: ignore[assignment]
+        h.bridge._dictation_config = MagicMock(
+            writing_enabled=True, has_anthropic_key=True, has_key=True
+        )
+        _seeded(h)
+        _go_quiet(h)
+
+    @pytest.mark.parametrize("entry", ["toggleDictation", "toggleAiWriting"])
+    def test_a_move_into_a_password_field_blocks_the_start(self, harness_factory, entry):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        controller = _FakeDictation()
+        self._quiet_with(h, controller)
+        errors: list[str] = []
+        h.bridge.dictationError.connect(errors.append)
+        h.detector.is_password = True  # unannounced
+        getattr(h.bridge, entry)()
+        controller.toggle.assert_not_called()
+        assert h.bridge.privacyMode is True
+        assert errors
+
+    @pytest.mark.parametrize("entry", ["toggleDictation", "toggleAiWriting"])
+    def test_and_in_an_ordinary_field_it_starts(self, harness_factory, entry):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        controller = _FakeDictation()
+        self._quiet_with(h, controller)
+        getattr(h.bridge, entry)()
+        controller.toggle.assert_called_once()
+
+    @pytest.mark.parametrize("entry", ["toggleDictation", "toggleAiWriting"])
+    def test_stopping_needs_no_check(self, harness_factory, entry):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        controller = _FakeDictation(active=True)
+        self._quiet_with(h, controller)
+        reads = h.detector.reads
+        getattr(h.bridge, entry)()
+        controller.toggle.assert_called_once()
+        assert h.detector.reads == reads
+
+    def test_a_stalled_reading_falls_back_to_the_stored_state(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        controller = _FakeDictation()
+        self._quiet_with(h, controller)
+        h.detector.delay_s = 0.6  # longer than the action budget
+        h.bridge.toggleDictation()
+        controller.toggle.assert_called_once()
+
+    def test_a_password_reading_cancels_a_live_run(self, harness_factory):
+        h = harness_factory(FakeDetector(), probe_kwargs=dict(QUIET_PROBE))
+        controller = _FakeDictation(active=True)
+        h.bridge._dictation = controller  # type: ignore[assignment]
+        h.bridge._on_dictation_state("listening")  # the run is live: the probe is awake
+        _seeded(h)
+        h.detector.is_password = True
+        assert h.wait_for(lambda: h.bridge.privacyMode is True)  # no keystroke, no tap
+        controller.cancel.assert_called()
+
+
+class TestAKeyIsNotCountedBeforeTheProbeCatchesUp:
+    def _setup(self, h: ProbeHarness) -> None:
+        h.bridge._analytics.record_keystroke = MagicMock()  # type: ignore[method-assign]
+        _seeded(h)
+
+    def test_with_the_pointer_over_the_keyboard_the_background_read_beats_the_key(
+        self, harness_factory
+    ):
+        h = harness_factory(FakeDetector(delay_s=0.08), probe_kwargs=dict(QUIET_PROBE))
+        self._setup(h)
+        h.pointer_over = True  # the user is about to tap
+        h.detector.is_password = True  # unannounced move into a password field
+        assert h.wait_for(lambda: h.bridge.privacyMode is True)  # before any key
+        h.bridge.pressKey("h")
+        h.bridge._analytics.record_keystroke.assert_not_called()
+        assert h.bridge._current_word == ""
+
+    def test_with_the_pointer_elsewhere_nothing_reads_ahead(self, harness_factory):
+        # The residual, stated: no pointer over the keyboard (a switch
+        # scanner's Invoke) and a provider slower than the 25 ms budget.
+        h = harness_factory(FakeDetector(delay_s=0.08), probe_kwargs=dict(QUIET_PROBE))
+        self._setup(h)
+        _go_quiet(h)
+        h.detector.is_password = True
+        _settle(0.3)
+        assert h.bridge.privacyMode is False  # nothing read ahead
+        h.bridge.pressKey("h")
+        # No content is learned: the word is wiped when the late reading lands.
+        assert h.wait_for(lambda: h.bridge.privacyMode is True)
+        assert h.bridge._current_word == ""
 
 
 class TestShutdownStopsTheProbe:
@@ -929,7 +1206,9 @@ class TestDetectionAvailabilityComesFromTheProbe:
         assert h.bridge.passwordDetectionAvailable is True
 
     def test_without_a_probe_the_direct_answer_stands(self, qapp, tmp_path, monkeypatch):
-        monkeypatch.setattr("src.keyboard_bridge.start_focus_probe", lambda on_reading=None: None)
+        monkeypatch.setattr(
+            "src.keyboard_bridge.start_focus_probe", lambda on_reading=None, awake=None: None
+        )
         monkeypatch.setattr("src.keyboard_bridge.detection_available", lambda: False)
         with patch("src.keyboard_bridge.create_key_synthesizer") as factory:
             synth = MagicMock()

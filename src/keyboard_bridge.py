@@ -506,6 +506,15 @@ _FOCUS_CHURN_GRACE_S = 1.0
 # costs it 25 ms, with the late answer applied when it lands.
 _FOCUS_READING_FRESH_S = 0.05
 _FOCUS_REQUEST_TIMEOUT_S = 0.025
+# A pill tap or a dictation start is not a key repeat, and what it does
+# (types a completion into a field, opens the microphone) is worse to get
+# wrong, so it may wait this long for a fresh reading.
+_FOCUS_ACTION_TIMEOUT_S = 0.15
+# The probe reads five times a second while the keyboard may be about to be
+# used, and only occasionally otherwise.  A keystroke of ours keeps it awake
+# this long: it must cover _FOCUS_CHURN_GRACE_S plus one probe interval, so
+# the readings the churn grace depends on keep arriving for the whole grace.
+_PROBE_AWAKE_AFTER_KEY_S = 1.5
 
 # The special keys that edit text at the caret, and so may arm the grace
 # above.  Everything else sent through `_send_key` is a command, and the
@@ -1026,7 +1035,7 @@ class KeyboardBridge(QObject):
             self._on_focus_reading, Qt.ConnectionType.QueuedConnection
         )
         self._focus_probe: Optional[FocusProbe] = start_focus_probe(
-            self._focus_notifier.reading.emit
+            self._focus_notifier.reading.emit, awake=self._probe_should_be_awake
         )
         if self._focus_probe is not None:
             self._password_detection_available = self._focus_probe.available
@@ -1246,13 +1255,21 @@ class KeyboardBridge(QObject):
         self._keystroke_since_poll = True
         self._keystroke_since_click_poll = True
         self._last_own_keystroke_at = time.monotonic() if text else float("-inf")
-        # The probe reads on a change, not on a clock: a web composer
-        # re-identifies its editor node on the first character, and only a
-        # reading taken within _FOCUS_CHURN_GRACE_S of this keystroke is
-        # forgiven as that churn.  Asked for on every call, commands
-        # included: Ctrl+F or F6 moves focus on purpose, and the new
-        # element should be seen about SETTLE_S later, not at the heartbeat.
-        self._note_focus_may_have_moved()
+        # Keep the probe reading at its full rate through the churn grace
+        # (and for commands too: Ctrl+F or F6 moves focus on purpose).  A
+        # web composer re-identifies its editor node some time after the
+        # first character, and only a reading taken inside the grace is
+        # forgiven as that churn.
+        self._probe_awake_until = time.monotonic() + _PROBE_AWAKE_AFTER_KEY_S
+
+    # Plain attributes the probe thread reads (never a QObject).  Class-level
+    # defaults so a bridge built without __init__ still answers.
+    _probe_awake_until = 0.0
+    _dictation_awake = False
+
+    def _probe_should_be_awake(self) -> bool:
+        """Runs on the probe thread: may the user be about to act on the keyboard?"""
+        return self._dictation_awake or time.monotonic() < self._probe_awake_until
 
     def _note_focus_may_have_moved(self) -> None:
         """Tell the probe to read soon: focus may have moved without a signature."""
@@ -2842,13 +2859,29 @@ class KeyboardBridge(QObject):
         self._current_layer = layer
         self.currentLayerChanged.emit(self._current_layer)
 
+    def _pill_still_describes_the_field(self) -> bool:
+        """Validate the focused field on the freshest reading before a pill types.
+
+        False when focus has moved to another element since the bar was
+        built: the context is reset (which empties the bar) and the tap
+        must send nothing, or a completion lands in the wrong field.
+        """
+        if self._focus_probe is None:
+            return True
+        hwnd = self._get_foreground_window_id()
+        if hwnd == 0:
+            return True
+        return not self._check_focused_element(hwnd)
+
     @Slot(str)
     def pressPrediction(self, word: str) -> None:
         """Called when user taps a prediction suggestion."""
         # Close the same 200 ms race _press_char guards against: if focus
         # just landed on a password field, flip privacy mode before this
         # selection persists anything to analytics or the model.
-        self._check_password_field_sync()
+        self._check_password_field_sync(_FOCUS_ACTION_TIMEOUT_S)
+        if not self._pill_still_describes_the_field():
+            return
         # Structured-token pills take a different insert path entirely:
         # what they display is not what they type, and the prefix they
         # continue is `_raw_token`, which the word path below never looks
@@ -4822,6 +4855,9 @@ class KeyboardBridge(QObject):
     )
 
     def _on_dictation_state(self, state: str) -> None:
+        # The probe stays awake for as long as a run is under way: a
+        # password field must stop the microphone promptly.
+        self._dictation_awake = state != "idle"
         # A new run supersedes the last one's text.
         if state != "idle":
             self._clear_dictation_result()
@@ -4960,9 +4996,23 @@ class KeyboardBridge(QObject):
         _logger.debug("Dictated phrase inserted (%d chars)", len(phrase))
         return True
 
+    def _refresh_focus_before_starting_a_run(self) -> None:
+        """Ask for a fresh password reading before a run may start.
+
+        Only on the start path: stopping must stay possible with no check.
+        Dictation streams the microphone to a third party, and the probe's
+        stored reading can predate an unannounced move into a password
+        field.  No reading in the budget falls back to the stored state.
+        """
+        dictation = self._dictation
+        if dictation is not None and dictation.active:
+            return
+        self._check_password_field_sync(_FOCUS_ACTION_TIMEOUT_S)
+
     @Slot()
     def toggleDictation(self) -> None:
         """Start listening, or stop a run in progress."""
+        self._refresh_focus_before_starting_a_run()
         if self._privacy_mode:
             self.dictationError.emit("Dictation is off while a password field is focused.")
             return
@@ -4978,6 +5028,7 @@ class KeyboardBridge(QObject):
         they hold, so reaching one means settings changed underneath it.
         """
         cfg = self._dictation_config
+        self._refresh_focus_before_starting_a_run()
         if self._privacy_mode:
             self.dictationError.emit("Write with AI is off while a password field is focused.")
             return
@@ -5803,6 +5854,40 @@ class KeyboardBridge(QObject):
         # focused_element_token() returns None elsewhere, making this a no-op.
         # None means "couldn't read it" — we leave the baseline alone so a
         # transient UIA hiccup never wipes context.
+        self._check_focused_element(hwnd, window_switched)
+        self._check_caret_moved(window_switched)
+        # Update auto-detect for compat mode on every poll (cheap on
+        # Windows — class lookup is a syscall, process check only fires
+        # on class miss).  Auto-active toggling is debounced internally
+        # so this isn't noisy.
+        self._update_compat_auto(hwnd)
+        # Same poll: flip the game key-hold path on/off based on whether the
+        # foreground app is a known polling game (Age of Empires, ...).
+        self._update_game_auto(hwnd)
+        # macOS: feed the foreground pid into the synthesizer's target
+        # tracking.  Redundant with the NSWorkspace activation observer
+        # in MacOSKeySynthesizer but acts as defence-in-depth: the
+        # observer can miss transitions (e.g. if the user activates an
+        # app via a path that doesn't fire NSWorkspaceDidActivate, or
+        # during the observer-install window at startup).  hwnd on
+        # macOS IS the pid — see _get_foreground_window_id's macOS
+        # branch.  set_target_pid filters self and no-ops when pid is
+        # unchanged, so calling on every poll is cheap.
+        if CURRENT_PLATFORM == "macos" and hwnd > 0:
+            set_target = getattr(self._synth, "set_target_pid", None)
+            if callable(set_target):
+                set_target(hwnd)
+        self._last_foreground_hwnd = hwnd
+
+    def _check_focused_element(self, hwnd: int, window_switched: bool = False) -> bool:
+        """Compare the focused element with the baseline; True if it reset the context.
+
+        The 250 ms poll's element check, also run by a pill tap on the
+        freshest reading: two fields of one web page share a window and an
+        outside click may never have been seen, so the bar can still
+        describe the field the user has left.
+        """
+        reset = False
         token, read_at = self._focus_token_for(hwnd)
         if token is not None:
             if (
@@ -5830,35 +5915,14 @@ class KeyboardBridge(QObject):
                     # `window_switched` above takes the default and
                     # withdraws it.
                     self._reset_typing_context(keep_snippet_offer=True)
+                    reset = True
                     _logger.debug("Focused element changed — predictions cleared")
             self._last_focus_token = token
         elif window_switched:
             # Window changed but the element is unreadable; drop the stale
             # token so the next readable one re-seeds instead of mismatching.
             self._last_focus_token = None
-        self._check_caret_moved(window_switched)
-        # Update auto-detect for compat mode on every poll (cheap on
-        # Windows — class lookup is a syscall, process check only fires
-        # on class miss).  Auto-active toggling is debounced internally
-        # so this isn't noisy.
-        self._update_compat_auto(hwnd)
-        # Same poll: flip the game key-hold path on/off based on whether the
-        # foreground app is a known polling game (Age of Empires, ...).
-        self._update_game_auto(hwnd)
-        # macOS: feed the foreground pid into the synthesizer's target
-        # tracking.  Redundant with the NSWorkspace activation observer
-        # in MacOSKeySynthesizer but acts as defence-in-depth: the
-        # observer can miss transitions (e.g. if the user activates an
-        # app via a path that doesn't fire NSWorkspaceDidActivate, or
-        # during the observer-install window at startup).  hwnd on
-        # macOS IS the pid — see _get_foreground_window_id's macOS
-        # branch.  set_target_pid filters self and no-ops when pid is
-        # unchanged, so calling on every poll is cheap.
-        if CURRENT_PLATFORM == "macos" and hwnd > 0:
-            set_target = getattr(self._synth, "set_target_pid", None)
-            if callable(set_target):
-                set_target(hwnd)
-        self._last_foreground_hwnd = hwnd
+        return reset
 
     def _check_caret_moved(self, window_switched: bool) -> None:
         """Clear stale context when the user moves the caret themselves.
@@ -6160,7 +6224,7 @@ class KeyboardBridge(QObject):
             return 0
         return 0
 
-    def _check_password_field_sync(self) -> None:
+    def _check_password_field_sync(self, timeout_s: float = _FOCUS_REQUEST_TIMEOUT_S) -> None:
         """Synchronous password check for keystroke paths.
 
         The 200 ms background timer alone leaves a leak window where the
@@ -6187,7 +6251,7 @@ class KeyboardBridge(QObject):
                 or time.monotonic() - reading.read_at > _FOCUS_READING_FRESH_S
                 or reading.hwnd != self._get_foreground_window_id()
             ):
-                reading = probe.request(_FOCUS_REQUEST_TIMEOUT_S)
+                reading = probe.request(timeout_s)
             if reading is not None:
                 self._apply_focus_reading(reading)
             return
@@ -6708,7 +6772,9 @@ class KeyboardBridge(QObject):
         """
         # Close the same 200 ms race _press_char guards against, mirroring
         # pressPrediction.
-        self._check_password_field_sync()
+        self._check_password_field_sync(_FOCUS_ACTION_TIMEOUT_S)
+        if not self._pill_still_describes_the_field():
+            return
         # A structured token is not a word, and this path is word-shaped
         # throughout: it replaces `len(_current_word)` characters, which
         # is only part of the typed run (leaving "555-555-123-9999" on
