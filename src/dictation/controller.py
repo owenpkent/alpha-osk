@@ -273,11 +273,19 @@ class DictationController(QObject):
         self._connect_stream(stream)
         self._stream = stream
         stream.start()
+        if self._stream is not stream:
+            # The provider failed inside `start()` (no network support, no
+            # key): `_on_stream_failed` has already reported it and gone
+            # idle, and opening the microphone now would leave it on.
+            return
 
         if not self._capture.start(self._config.device):
             # `MicrophoneCapture.start` has already emitted its own
             # message through `failed`, which lands in
             # `_on_capture_failed` and tears the run down.
+            return
+        if self._stream is not stream:
+            self._capture.stop()
             return
 
         self._max_timer.setInterval(max(1, self._config.max_seconds) * 1000)

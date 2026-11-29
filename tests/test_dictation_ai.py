@@ -308,6 +308,91 @@ class TestAHangUpBeforeTheFlushFinishesKeepsTheRun:
         assert ctl.state is DictationState.IDLE
 
 
+class TestAnUnexpectedCleanCloseIsAFailure:
+    """The real provider on the real controller: the server hangs up while
+    we are listening and never asked to stop.  An interim alone used to end
+    the run as a success with nothing in it and discard the recording."""
+
+    @pytest.fixture
+    def ctl(self, qapp, monkeypatch, claude, history) -> DictationController:
+        import PySide6.QtWebSockets
+
+        from tests.test_dictation import _FakeSocket
+
+        monkeypatch.setattr(PySide6.QtWebSockets, "QWebSocket", _FakeSocket)
+        ctl = DictationController(
+            DictationConfig(enabled=True, api_key="k" * 40), claude_client=claude, history=history
+        )
+        monkeypatch.setattr(ctl._capture, "start", lambda device="": True)
+        monkeypatch.setattr(ctl._capture, "stop", lambda: None)
+        return ctl
+
+    @staticmethod
+    def _socket():
+        from tests.test_dictation import _FakeSocket
+
+        return _FakeSocket.last
+
+    def _say(self, kind: str, text: str) -> None:
+        payload = {
+            "is_final": kind == "final",
+            "channel": {"alternatives": [{"transcript": text}]},
+        }
+        self._socket().textMessageReceived.emit(json.dumps(payload))
+
+    def _listen(self, ctl: DictationController) -> None:
+        from src.dictation.controller import _PCM_BYTES_PER_SECOND
+
+        ctl.start()
+        self._socket().connected.emit()
+        ctl._on_chunk(b"\x01\x00" * (_PCM_BYTES_PER_SECOND * 2 // 2))
+
+    def test_an_interim_only_run_keeps_its_audio_and_says_so(self, ctl, history):
+        spy = _Spy(ctl)
+        self._listen(ctl)
+        self._say("interim", "half a sent")
+        self._socket().disconnected.emit()
+        assert len(spy.errors) == 1 and "saved in History" in spy.errors[0]
+        entries = history.entries()
+        assert len(entries) == 1
+        assert entries[0]["raw"] == "" and entries[0]["hasAudio"] is True
+        assert ctl.state is DictationState.IDLE
+
+    def test_a_final_before_the_close_is_delivered_like_a_stop(self, ctl, history):
+        spy = _Spy(ctl)
+        self._listen(ctl)
+        self._say("final", "the finished part")
+        self._say("interim", "and then")
+        self._socket().disconnected.emit()
+        assert spy.finals == ["the finished part"]
+        assert spy.errors == ["Dictation stopped: the connection was lost."]
+        assert history.entries()[0]["result"] == "the finished part"
+        assert ctl.state is DictationState.IDLE
+
+    def test_a_stop_then_metadata_then_close_stays_quiet(self, ctl, history):
+        from tests.test_dictation import _metadata
+
+        spy = _Spy(ctl)
+        self._listen(ctl)
+        self._say("final", "all of it")
+        ctl.stop()
+        self._socket().textMessageReceived.emit(_metadata())
+        self._socket().disconnected.emit()
+        assert spy.errors == []
+        assert spy.finals == ["all of it"]
+
+    def test_a_cancel_then_a_close_leaves_nothing(self, ctl, history):
+        spy = _Spy(ctl)
+        self._listen(ctl)
+        self._say("interim", "private")
+        sock = self._socket()
+        ctl.cancel()
+        sock.disconnected.emit()
+        assert spy.errors == []
+        assert history.entries() == []
+        assert ctl.state is DictationState.IDLE
+
+
 class TestAFailedRunKeepsWhatWasHeard:
     """Three lessons from MacroVox, applied here.
 

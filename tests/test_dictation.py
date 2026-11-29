@@ -325,6 +325,7 @@ class _FakeSocket:
 
         self._impl = _Impl()
         self.sent: List[str] = []
+        self.binary: List[bytes] = []
         self.aborted = False
         _FakeSocket.last = self
 
@@ -347,6 +348,7 @@ class _FakeSocket:
         return len(text)
 
     def sendBinaryMessage(self, data):
+        self.binary.append(bytes(data))
         return len(data)
 
     def errorString(self):
@@ -563,9 +565,22 @@ class TestAPlainCloseAfterAStopWaitsForTheMetadata:
         assert _FakeSocket.last.aborted is True
         assert stream._flush_timer is None
 
-    def test_a_close_mid_run_is_left_to_the_controller(self, stream):
-        """A refused key closes during the handshake; the controller turns
-        a `closed` it did not ask for into its own message."""
+    def test_a_close_during_the_handshake_is_left_to_the_controller(self, stream):
+        """A refused key closes before the socket ever connects; the
+        controller turns a `closed` it did not ask for into its own message."""
+        failures: List[str] = []
+        closes: List[int] = []
+        stream.failed.connect(failures.append)
+        stream.closed.connect(lambda: closes.append(1))
+        stream.start()
+        _FakeSocket.last.disconnected.emit()
+        assert failures == []
+        assert closes == [1]
+
+    def test_a_close_mid_run_nobody_asked_for_is_a_failure(self, stream):
+        """The server hung up after the connection was made and we never
+        called finish(): speech after that is lost, so it must not read as
+        a clean end of the run."""
         failures: List[str] = []
         closes: List[int] = []
         stream.failed.connect(failures.append)
@@ -573,8 +588,81 @@ class TestAPlainCloseAfterAStopWaitsForTheMetadata:
         stream.start()
         _FakeSocket.last.connected.emit()
         _FakeSocket.last.disconnected.emit()
-        assert failures == []
-        assert closes == [1]
+        assert failures == ["Dictation stopped: the connection was lost."]
+        assert closes == []
+        assert _FakeSocket.last.aborted is True
+
+
+class TestSpeechDuringConnectingIsHeldNotDropped:
+    def test_early_chunks_go_out_in_order_with_the_late_one(self, stream):
+        events: List[str] = []
+        stream.opened.connect(lambda: events.append("opened"))
+        stream.start()
+        sock = _FakeSocket.last
+        stream.send_audio(b"A" * 10)
+        stream.send_audio(b"B" * 10)
+        assert sock.binary == []
+        sock.connected.emit()
+        stream.send_audio(b"C" * 10)
+        assert b"".join(sock.binary) == b"A" * 10 + b"B" * 10 + b"C" * 10
+        assert events == ["opened"]
+
+    def test_held_audio_is_sent_before_opened_fires(self, stream):
+        stream.start()
+        sock = _FakeSocket.last
+        seen: List[int] = []
+        stream.opened.connect(lambda: seen.append(len(b"".join(sock.binary))))
+        stream.send_audio(b"A" * 10)
+        stream.send_audio(b"B" * 10)
+        sock.connected.emit()
+        assert seen == [20]
+
+    def test_the_hold_is_bounded_and_drops_the_oldest(self, stream):
+        from src.dictation.providers import MAX_PENDING_AUDIO_BYTES
+
+        stream.start()
+        sock = _FakeSocket.last
+        stream.send_audio(b"O" * MAX_PENDING_AUDIO_BYTES)
+        stream.send_audio(b"N" * 1000)
+        sock.connected.emit()
+        sent = b"".join(sock.binary)
+        assert len(sent) == MAX_PENDING_AUDIO_BYTES
+        assert sent.endswith(b"N" * 1000)
+        assert sent.startswith(b"O")
+
+    def test_the_bound_is_the_connect_window_of_audio(self):
+        from src.dictation.providers import CONNECT_TIMEOUT_MS, MAX_PENDING_AUDIO_BYTES
+
+        assert MAX_PENDING_AUDIO_BYTES == CONNECT_TIMEOUT_MS // 1000 * 32_000
+
+    def test_an_abort_while_connecting_never_sends_the_held_audio(self, stream):
+        """The privacy-mode path: a cancel must not let audio leave."""
+        stream.start()
+        sock = _FakeSocket.last
+        stream.send_audio(b"secret" * 100)
+        stream.abort()
+        sock.connected.emit()
+        assert sock.binary == []
+
+    def test_a_failure_while_connecting_empties_the_hold(self, stream):
+        stream.start()
+        stream.send_audio(b"x" * 100)
+        stream._on_connect_timeout()
+        assert len(stream._pending) == 0
+        assert _FakeSocket.last.binary == []
+
+    def test_a_stop_while_connecting_still_delivers_the_held_audio(self, stream):
+        """Chosen: finish() before the socket opens defers CloseStream until
+        it does, after the held audio, rather than dropping the speech."""
+        stream.start()
+        sock = _FakeSocket.last
+        stream.send_audio(b"A" * 10)
+        stream.finish()
+        assert sock.sent == []
+        sock.connected.emit()
+        assert b"".join(sock.binary) == b"A" * 10
+        assert any("CloseStream" in sent for sent in sock.sent)
+        assert stream._flush_timer is not None
 
 
 class TestTheRunLifecycle:
@@ -631,6 +719,44 @@ class TestTheRunLifecycle:
         first = _FakeStream.last
         controller.start()
         assert _FakeStream.last is first
+
+    def test_a_provider_that_fails_inside_start_never_opens_the_microphone(
+        self, qapp, monkeypatch, cfg_path: Path
+    ):
+        class _FailsAtOnce(_FakeStream):
+            def start(self):
+                self.started = True
+                self._impl.failed.emit("This build has no network support for dictation.")
+
+        monkeypatch.setattr("src.dictation.controller.DeepgramStream", _FailsAtOnce)
+        ctl = DictationController(DictationConfig(enabled=True, api_key="k" * 40))
+        capture_starts: List[str] = []
+        monkeypatch.setattr(
+            ctl._capture, "start", lambda device="": capture_starts.append(device) or True
+        )
+        monkeypatch.setattr(ctl._capture, "stop", lambda: None)
+        errors: List[str] = []
+        ctl.errorRaised.connect(errors.append)
+        ctl.start()
+        assert ctl.state is DictationState.IDLE
+        assert capture_starts == []
+        assert not ctl._max_timer.isActive() and not ctl._silence_timer.isActive()
+        assert len(errors) == 1
+
+    def test_a_provider_that_starts_normally_opens_the_microphone(
+        self, qapp, monkeypatch, cfg_path: Path
+    ):
+        monkeypatch.setattr("src.dictation.controller.DeepgramStream", _FakeStream)
+        ctl = DictationController(DictationConfig(enabled=True, api_key="k" * 40))
+        capture_starts: List[str] = []
+        monkeypatch.setattr(
+            ctl._capture, "start", lambda device="": capture_starts.append(device) or True
+        )
+        monkeypatch.setattr(ctl._capture, "stop", lambda: None)
+        ctl.start()
+        assert len(capture_starts) == 1
+        assert ctl._max_timer.isActive()
+        ctl.cancel()
 
     def test_audio_reaches_the_stream(self, controller):
         controller.start()

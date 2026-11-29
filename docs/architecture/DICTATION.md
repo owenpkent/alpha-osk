@@ -651,6 +651,27 @@ hold here.
   emitting `closed` (it used to drop the audio the same way); mid-run it
   still emits `closed`, because a refused key closes during the handshake
   and the controller words that case itself.
+- **A hang-up we did not ask for is a failure.** Once the socket has
+  connected and `finish()` was never called, `_on_disconnected` goes
+  through `_fail("Dictation stopped: the connection was lost.")`, so the
+  controller's `_on_stream_failed` rules apply: heard text ends like a stop,
+  no text keeps the audio. A quiet `closed` there used to make
+  `_on_stream_closed` finish a run whose only transcript was an interim,
+  discarding the recording with no message. Before the connect, a close is
+  still `closed` (a refused key). A cancel disconnects the handlers first,
+  so a close after privacy mode's `cancel()` is silent.
+- **Speech during Connecting is held, not dropped.** Chunks sent before the
+  socket connects are buffered in order (`_pending`, at most
+  `MAX_PENDING_AUDIO_BYTES`: `CONNECT_TIMEOUT_MS` of 16 kHz mono s16, 320,000
+  bytes, oldest dropped first) and sent in one message on connect, before
+  `opened` and before any later chunk. `abort()` (so also `_fail` and every
+  teardown, and privacy mode's cancel) empties the buffer first: nothing
+  held is ever sent afterwards. A `finish()` before the connect defers
+  `CloseStream` until after the held audio, so a quick stop loses nothing.
+- **`start()` stops if the provider failed inside it.** A provider that
+  fails synchronously (no `QtWebSockets`, no key) has already reset the
+  controller to idle by the time `stream.start()` returns; the controller
+  then neither opens the microphone nor arms a timer.
   `_on_error` logs the enum name (content-free) so the next failure can be
   told apart after the fact. Seen in the field 2026-10-26 and 2026-10-28:
   both runs kept their full text, and the user was told to check a
@@ -658,7 +679,10 @@ hold here.
 
 Tests: `tests/test_dictation.py::TestTheProviderGivesUpOnTime` and
 `::TestTheHangUpAfterAStopIsNotAnError`,
-`::TestAPlainCloseAfterAStopWaitsForTheMetadata` (a real
+`::TestAPlainCloseAfterAStopWaitsForTheMetadata`,
+`::TestSpeechDuringConnectingIsHeldNotDropped`,
+`::TestTheRunLifecycle` (the fails-inside-start pair),
+`tests/test_dictation_ai.py::TestAnUnexpectedCleanCloseIsAFailure` (a real
 `DeepgramStream` over a fake socket), `tests/test_dictation_ai.py::
 TestAHangUpBeforeTheFlushFinishesKeepsTheRun` (the real provider wired to
 the real controller), `TestAFailedRunKeepsWhatWasHeard`, and the audio-only row in

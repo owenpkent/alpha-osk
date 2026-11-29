@@ -32,7 +32,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QObject, Signal
 
-from .audio import CHANNELS, SAMPLE_RATE
+from .audio import CHANNELS, SAMPLE_BYTES, SAMPLE_RATE
 
 _logger = logging.getLogger(__name__)
 
@@ -54,6 +54,15 @@ FLUSH_GRACE_MS = 5000
 #: otherwise leave the button spinning in "connecting" with the mic open
 #: until the OS gave up, which can be a minute.
 CONNECT_TIMEOUT_MS = 10000
+
+#: Speech captured while the socket is still opening is held and sent once
+#: it is up, so the first words of a run are not lost.  Bounded by the
+#: connect window: past that the run is called off anyway, and the oldest
+#: audio is dropped first if it ever overflows.
+MAX_PENDING_AUDIO_BYTES = CONNECT_TIMEOUT_MS * SAMPLE_RATE * CHANNELS * SAMPLE_BYTES // 1000
+#: The held audio goes out in pieces of a quarter second, the size of
+#: ordinary streamed chunks, never as one message of up to ten seconds.
+PENDING_AUDIO_CHUNK_BYTES = SAMPLE_RATE * CHANNELS * SAMPLE_BYTES // 4
 
 FLUSH_TIMEOUT_MESSAGE = (
     "The dictation service did not finish in time: the last phrase may be missing."
@@ -119,6 +128,8 @@ class DeepgramStream(TranscriptionStream):
         self._socket: Any = None
         self._flush_timer: Any = None
         self._connect_timer: Any = None
+        self._connected = False
+        self._pending = bytearray()
         self._finishing = False
         self._flush_acknowledged = False
         self._reported = False
@@ -193,9 +204,13 @@ class DeepgramStream(TranscriptionStream):
     def send_audio(self, pcm: bytes) -> None:
         if self._socket is None or self._finishing:
             return
+        if not self._connected:
+            self._pending += pcm
+            overflow = len(self._pending) - MAX_PENDING_AUDIO_BYTES
+            if overflow > 0:
+                del self._pending[:overflow]
+            return
         try:
-            if self._socket.state() != self._socket.state().__class__.ConnectedState:
-                return
             self._socket.sendBinaryMessage(pcm)
         except RuntimeError:  # pragma: no cover - socket torn down mid-send
             pass
@@ -211,6 +226,14 @@ class DeepgramStream(TranscriptionStream):
         if self._socket is None or self._finishing:
             return
         self._finishing = True
+        if not self._connected:
+            # Stopped while still connecting: the held audio and the flush
+            # request both go out in order once the socket opens
+            # (`_on_connected`); the connect timer still bounds the wait.
+            return
+        self._send_close_stream()
+
+    def _send_close_stream(self) -> None:
         try:
             self._socket.sendTextMessage(json.dumps({"type": "CloseStream"}))
         except RuntimeError:  # pragma: no cover
@@ -227,6 +250,9 @@ class DeepgramStream(TranscriptionStream):
         self._fail(CONNECT_TIMEOUT_MESSAGE)
 
     def abort(self) -> None:
+        # Before anything else: audio held for a socket that never opened (or
+        # was cancelled, as privacy mode does) must never be sent.
+        self._pending.clear()
         flush, self._flush_timer = self._flush_timer, None
         connect, self._connect_timer = self._connect_timer, None
         self._stop_timer(flush)
@@ -258,8 +284,21 @@ class DeepgramStream(TranscriptionStream):
     # --- socket handlers -----------------------------------------------
 
     def _on_connected(self) -> None:
+        if self._socket is None:  # aborted while connecting: nothing may be sent
+            return
         connect, self._connect_timer = self._connect_timer, None
         self._stop_timer(connect)
+        self._connected = True
+        # Held speech goes out first and in order, before `opened` and
+        # before any chunk captured after it.
+        held, self._pending = bytes(self._pending), bytearray()
+        try:
+            for start in range(0, len(held), PENDING_AUDIO_CHUNK_BYTES):
+                self._socket.sendBinaryMessage(held[start : start + PENDING_AUDIO_CHUNK_BYTES])
+        except RuntimeError:  # pragma: no cover - socket torn down mid-send
+            pass
+        if self._finishing:
+            self._send_close_stream()
         self.opened.emit()
 
     def _on_disconnected(self) -> None:
@@ -270,9 +309,16 @@ class DeepgramStream(TranscriptionStream):
             # here would end the run as if nothing were lost.
             self._fail("Dictation stopped: the connection was lost.")
             return
-        # Expected once the flush has been acknowledged.  Mid-run it is
-        # reported as the end of the run and the controller decides
-        # whether to call it an error (a refused key closes this way).
+        if self._connected and not self._finishing:
+            # We never asked for this close: speech after it is lost, so it
+            # is a failure.  Quiet, it would end the run as a success and
+            # the controller would discard what was heard so far.  (Before
+            # the socket connects a close is a refused key, which the
+            # controller words itself.)
+            self._fail("Dictation stopped: the connection was lost.")
+            return
+        # Expected once the flush has been acknowledged, or a close during
+        # the handshake, which the controller words itself.
         self.abort()
 
     def _on_text(self, message: str) -> None:

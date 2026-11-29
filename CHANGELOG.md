@@ -8,6 +8,9 @@ All notable changes to Alpha-OSK are documented in this file.
 - **A failed backup no longer wipes your previous one.** Saving a Data Backup over an existing file used to empty that file first, so a full disk or an interruption part-way left a nearly empty archive in its place. The backup is now written to a temporary file and swapped in only when it is complete; if anything goes wrong, the old backup is left as it was.
 - **A failed History deletion no longer loses the recording.** If the keyboard could not save the History list (a full disk, say), deleting a run still erased its recording, and the run came back without audio at the next start. The recording is now erased only after the list is saved; if the save fails, the run stays as it was. Clearing History and trimming it to its size limit follow the same order.
 - **Restoring a backup no longer loses what you just learned.** Before replacing your data, the keyboard saves a safety copy so you can undo the restore, but that copy was made from the last saved model, so words learned since then were in neither the copy nor the restored data. The current model is now saved first, so the safety copy includes it.
+- **A dictation that cannot start no longer leaves the microphone on.** If the speech service failed the instant you clicked the microphone, the keyboard reported the error and then opened the microphone anyway. It now stays off.
+- **The first words you say are no longer lost.** Speech spoken while dictation was still connecting was dropped, so every run lost its first moment. It is now held and sent as soon as the connection is up (and discarded if you turn on privacy mode first).
+- **A dropped connection no longer discards your recording.** If the speech service hung up in the middle of a run, a recording with no finished text was thrown away without a word. It is now saved in History with a message, and any finished text is typed as if you had stopped.
 
 ## [2.0.0] (2026-11-20)
 
