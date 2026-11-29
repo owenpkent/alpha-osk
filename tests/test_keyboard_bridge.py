@@ -1183,8 +1183,8 @@ class TestContextTracking:
         # buffer reflects "we already typed it and pressed space".
         ngram._candidate_counts["zephyrish"] = 1
         bridge._context_buffer = "zephyrish "
-        # ...and the boundary record says that space counted it.
-        bridge._boundary_words = ["zephyrish"]
+        # ...and the undo marker says that space is what counted it.
+        bridge._undoable = ("zephyrish", 0)
         # Backspace pops the trailing space → rehydrate fires.
         bridge.pressSpecialKey("backspace")
         assert bridge._current_word == "zephyrish"
@@ -6412,7 +6412,12 @@ class TestRemovingSentencePunctuation:
 
 
 class TestBackspaceRetractsOnlyTheBoundaryItBackspacedOver:
-    """Each boundary records what it handed the learner, so none is guessed."""
+    """Only the completion being undone right now is retracted, and nothing older.
+
+    A word completed with a typo and corrected at once is the one case where a
+    Backspace is evidence of a mistake.  Erasing on into earlier words, or into
+    dictated text or a suggestion, is not, so none of that retracts.
+    """
 
     @staticmethod
     def _sightings(bridge: KeyboardBridge, word: str) -> int:
@@ -6461,3 +6466,67 @@ class TestBackspaceRetractsOnlyTheBoundaryItBackspacedOver:
         for _ in range(len("zzpill")):
             bridge.pressSpecialKey("backspace")
         assert self._sightings(bridge, "zzpill") == before
+
+    def test_a_dictated_boundary_cannot_retract_a_typed_word(self, bridge: KeyboardBridge):
+        _type(bridge, "zztail ")
+        assert self._sightings(bridge, "zztail") == 1
+        bridge._insert_dictated_text("zztail.")
+        bridge.pressSpecialKey("backspace")
+        assert self._sightings(bridge, "zztail") == 1
+
+    def test_a_number_suggestion_cannot_shift_the_retraction(self, bridge: KeyboardBridge):
+        _type(bridge, "zzold ")
+        bridge._predictor.learn_token("1247")
+        _type(bridge, "12")
+        bridge.pressPrediction("1247")
+        assert bridge._context_buffer.endswith("1247 ")
+        bridge.pressSpecialKey("backspace")  # over the suggestion's space
+        assert bridge._current_word == "1247"
+        for _ in range(len("1247")):
+            bridge.pressSpecialKey("backspace")
+        bridge.pressSpecialKey("backspace")  # over the space before it
+        assert bridge._current_word == "zzold"
+        # The designed limit, not an oversight: backspacing on past the last
+        # completion into an older word is no evidence of a typo, so nothing
+        # is retracted for it.
+        assert self._sightings(bridge, "zzold") == 1
+
+    def test_an_immediate_undo_retracts(self, bridge: KeyboardBridge):
+        _type(bridge, "zzteh ")
+        assert self._sightings(bridge, "zzteh") == 1
+        bridge.pressSpecialKey("backspace")
+        assert self._sightings(bridge, "zzteh") == 0
+
+    def test_a_sentence_mark_retracts_after_its_auto_space_only(self, bridge: KeyboardBridge):
+        _type(bridge, "zzmark.")
+        assert self._sightings(bridge, "zzmark") == 1
+        bridge.pressSpecialKey("backspace")  # the auto-space
+        assert self._sightings(bridge, "zzmark") == 1
+        bridge.pressSpecialKey("backspace")  # the full stop
+        assert bridge._current_word == "zzmark"
+        assert self._sightings(bridge, "zzmark") == 0
+
+    def test_an_intervening_key_clears_the_marker(self, bridge: KeyboardBridge):
+        _type(bridge, "zzreal ")
+        assert self._sightings(bridge, "zzreal") == 1
+        _type(bridge, "x")
+        bridge.pressSpecialKey("backspace")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzreal"
+        assert self._sightings(bridge, "zzreal") == 1
+
+    def test_a_hyphen_retracts_nothing(self, bridge: KeyboardBridge):
+        _type(bridge, "zzhy ")
+        _type(bridge, "folder/zzhy-")
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "zzhy"
+        assert self._sightings(bridge, "zzhy") == 1
+
+    def test_privacy_mode_retracts_nothing(self, bridge: KeyboardBridge, monkeypatch):
+        calls: list[str] = []
+        monkeypatch.setattr(bridge._predictor, "unlearn_word", lambda w: calls.append(w))
+        bridge.setPrivacyMode(True)
+        _type(bridge, "zzpriv ")
+        bridge.pressSpecialKey("backspace")
+        assert calls == []
+        assert bridge._undoable is None
