@@ -5387,10 +5387,13 @@ class KeyboardBridge(QObject):
         the user pressed Insert).  Does not teach the prediction model.
         ``"ok"``: typed, close the preview.  ``"withheld"``: nothing was
         typed (empty, an editor is open, input refused); keep the preview.
-        ``"unknown"``: a send failed and the text may be on screen, so the
-        preview closes rather than invite a second, doubled insert; the
-        draft is said to be in History, or copied (not in privacy mode) when
-        History is off, and ``dictationError`` carries that message.
+        ``"unknown"``: a send failed and the text may be on screen, and a
+        copy exists elsewhere (History still holds this draft, or it was
+        copied: only with Copy Finished Dictation on and privacy mode off),
+        so the preview closes rather than invite a second, doubled insert.
+        ``"unsaved"``: the same failed send with no copy anywhere else, so
+        the preview is the only one left: it stays open with Insert off.
+        Both failures carry their message on ``dictationError``.
         """
         status = self._insert_spoken_status(text)
         if status == "dropped":
@@ -5398,10 +5401,13 @@ class KeyboardBridge(QObject):
         if status == "unknown":
             cfg = self._dictation_config
             message = "That draft may not have been typed. Check the text."
-            if self._dictation_controller().last_draft_recorded:
+            if self._dictation_controller().draft_in_history(text):
                 message += " It is saved in History."
             elif not self._privacy_mode and cfg.auto_copy and self._copy_to_clipboard(text.strip()):
                 message += " It was copied."
+            else:
+                message += " The draft stays open so you can copy it."
+                status = "unsaved"
             self.dictationError.emit(message)
         return status
 

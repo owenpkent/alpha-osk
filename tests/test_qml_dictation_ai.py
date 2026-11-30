@@ -358,6 +358,46 @@ class TestTheDraftPopup:
         QCoreApplication.processEvents()
         assert popup.property("opened") is False
 
+    def test_an_unsaved_failure_keeps_the_whole_draft_with_insert_off(self, qml_root):
+        # History and Copy Finished Dictation both off: once a send fails
+        # part-way the preview is the only copy of the draft, so it stays
+        # open with all of it, Copy and Discard work, and Insert does not
+        # (the text may already be on screen).
+        root, warnings, bridge = qml_root
+        cfg = bridge._dictation_config
+        cfg.history_enabled = False
+        cfg.auto_copy = False
+        draft = "Dear Sam,\nThanks for the update.\nSee you Tuesday."
+        popup = _child(root, "aiDraftPopup")
+        bridge.dictationDraftReady.emit(draft)
+        QCoreApplication.processEvents()
+        with (
+            patch.object(bridge, "_insert_spoken_status", return_value="unknown") as insert,
+            patch.object(bridge, "_copy_to_clipboard", return_value=True) as copy,
+        ):
+            _call(popup, "insertDraft()")
+            QCoreApplication.processEvents()
+            assert copy.call_count == 0
+            assert popup.property("opened") is True
+            assert popup.property("draft") == draft
+            assert _child(root, "aiDraftText").property("text") == draft
+            buttons = {
+                i.objectName()[len("aiDraft_") :]: i
+                for i in _descendants(_evaluate(popup, "contentItem"))
+                if i.objectName().startswith("aiDraft_")
+            }
+            assert buttons["insert"].property("enabled") is False
+            assert buttons["copy"].property("enabled") is True
+            assert buttons["discard"].property("enabled") is True
+            _call(popup, "insertDraft()")
+            _call(popup, "run('insert')")
+            insert.assert_called_once_with(draft)
+            _call(popup, "copyDraft()")
+            copy.assert_called_once_with(draft)
+        assert popup.property("opened") is True
+        assert "stays open" in _child(root, "dictationErrorToast").property("message")
+        assert _real_warnings(warnings) == []
+
     def test_copy_uses_the_clipboard_path_and_stays_open(self, qml_root):
         root, _, bridge = qml_root
         popup = _child(root, "aiDraftPopup")

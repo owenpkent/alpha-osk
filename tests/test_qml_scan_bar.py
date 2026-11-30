@@ -533,3 +533,54 @@ class TestTheDraftActionsAreTargets:
             QMetaObject.invokeMethod(button, "activateFromAssistiveClient")
             QCoreApplication.processEvents()
         insert.assert_not_called()
+
+
+class TestAnInsertThatMayHaveLandedWithNoCopyElsewhere:
+    """History off (or its entry gone) and Copy Finished Dictation off: a
+    failed send leaves the preview as the only copy.  It stays open with
+    Copy and Discard reachable, and Insert leaves the scan set, because a
+    second insert could type the draft twice."""
+
+    def _fail_insert(self, root, bridge):
+        cfg = bridge._dictation_config
+        cfg.history_enabled = False
+        cfg.auto_copy = False
+        _open_draft(root, bridge, "Hello there")
+        before = root.property("scanRevision")
+        with (
+            patch.object(bridge, "_insert_spoken_status", return_value="unknown"),
+            patch.object(bridge, "_copy_to_clipboard") as copied,
+        ):
+            QMetaObject.invokeMethod(_draft_buttons(root)["insert"], "activateFromAssistiveClient")
+            _settle(root)
+        assert copied.call_count == 0
+        return before
+
+    def test_copy_and_discard_stay_and_insert_goes(self, qml_root):
+        root, _, bridge = qml_root
+        self._fail_insert(root, bridge)
+        assert _draft_popup(root).property("opened") is True
+        assert _live_draft_ids(root) == {
+            "copy": f"aosk.v1.draft.0.{DRAFT_ACTIONS['copy']}",
+            "discard": f"aosk.v1.draft.0.{DRAFT_ACTIONS['discard']}",
+        }
+
+    def test_the_change_moves_the_revision(self, qml_root):
+        root, _, bridge = qml_root
+        before = self._fail_insert(root, bridge)
+        assert root.property("scanRevision") != before
+
+    def test_a_held_insert_invoke_is_refused(self, qml_root):
+        root, _, bridge = qml_root
+        self._fail_insert(root, bridge)
+        with patch.object(bridge, "_insert_spoken_status", return_value="ok") as insert:
+            QMetaObject.invokeMethod(_draft_buttons(root)["insert"], "activateFromAssistiveClient")
+            QCoreApplication.processEvents()
+        insert.assert_not_called()
+
+    def test_the_next_draft_brings_insert_back(self, qml_root):
+        root, _, bridge = qml_root
+        self._fail_insert(root, bridge)
+        _open_draft(root, bridge, "A new draft")
+        _settle(root)
+        assert set(_live_draft_ids(root)) == set(DRAFT_ACTIONS)

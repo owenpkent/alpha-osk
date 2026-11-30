@@ -935,6 +935,40 @@ class TestWriting:
         assert "History" not in spy.errors[0]
         assert spy.history_changes == 0
 
+    def test_the_draft_is_in_history_only_while_its_entry_holds_it(self, writer, claude, history):
+        # Asked at the moment Insert fails, not remembered from generation:
+        # the preview is non-modal, so the entry can go while it is open.
+        _speak(writer, "write an email to Sam", purpose="write")
+        claude.last.succeeded.emit("Hi Sam, lunch?")
+        assert writer.draft_in_history("Hi Sam, lunch?") is True
+        assert writer.draft_in_history("Something else") is False
+        (entry,) = history.entries()
+        assert history.delete(entry["id"])
+        assert writer.draft_in_history("Hi Sam, lunch?") is False
+
+    def test_a_new_run_keeps_the_open_drafts_entry(self, writer, claude, history):
+        _speak(writer, "write an email to Sam", purpose="write")
+        claude.last.succeeded.emit("Hi Sam, lunch?")
+        writer.start("write")
+        assert writer.draft_in_history("Hi Sam, lunch?") is True
+        writer.cancel()
+
+    def test_a_request_shown_with_history_off_is_not_in_history(
+        self, qapp, monkeypatch, claude, history
+    ):
+        ctl = _make_controller(
+            qapp,
+            monkeypatch,
+            claude,
+            history,
+            anthropic_key=ANTHROPIC,
+            writing_enabled=True,
+            history_enabled=False,
+        )
+        _speak(ctl, "write a note to Alex", purpose="write")
+        claude.last.failed.emit("The request timed out.")
+        assert ctl.draft_in_history("write a note to Alex") is False
+
     def test_it_needs_an_anthropic_key(self, qapp, monkeypatch, claude, history):
         ctl = _make_controller(qapp, monkeypatch, claude, history, writing_enabled=True)
         spy = _Spy(ctl)

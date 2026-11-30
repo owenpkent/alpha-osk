@@ -186,7 +186,7 @@ same `BarButton` as the bar, with the same fixed-index rule:
 
 | Index | Action | Name | Present when |
 |-------|--------|------|--------------|
-| 0 | Insert the draft | `Insert` | The preview is open |
+| 0 | Insert the draft | `Insert` | The preview is open, and no insert of this draft has failed with nothing else holding it (`insertSpent`) |
 | 1 | Copy the draft | `Copy` | The preview is open |
 | 2 | Discard the draft | `Discard` | The preview is open |
 
@@ -198,9 +198,13 @@ click does, flashes the button, and is refused once the preview has closed
 (`BarButton._scanActivatable`, so a target retained from before the close
 cannot fire). Insert types the draft through the verbatim path and closes
 the preview; Copy puts it on the clipboard and leaves the preview open;
-Discard closes it with nothing typed. A failed writing run with history
-off also opens this preview, holding the spoken request rather than a
-draft, and the same three targets apply.
+Discard closes it with nothing typed. An Insert whose send failed part-way
+(the text may be on screen) closes the preview only when History still holds
+the draft or it was copied; otherwise the preview is the only copy left, so
+it stays open with Insert disabled (`aiDraftPopup.insertSpent`, which also
+feeds the revision beacon) and Copy and Discard still present. A failed
+writing run with history off also opens this preview, holding the spoken
+request rather than a draft, and the same three targets apply.
 
 ## Names, and why they are not the keycaps
 

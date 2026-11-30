@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 import pytest
 
+from src.dictation.history import DictationHistory
 from src.keyboard_bridge import KeyboardBridge
 from src.prediction.token_predictor import TokenPredictor
 from src.snippets import SnippetStore
@@ -629,20 +630,46 @@ class TestADictatedPhraseThatCouldNotBeTyped:
 
 
 class TestADraftWhoseSendFailed:
-    def test_it_is_said_to_be_in_history_only_when_the_run_was_kept(self, rig):
-        bridge, fake = rig
-        errors = []
-        bridge.dictationError.connect(errors.append)
-        bridge._dictation_controller()._last_draft_recorded = True
-        fake.drop_next = 1
-        assert bridge.insertDictationDraft("a draft") == "unknown"
-        assert "saved in History" in errors[0]
+    @pytest.fixture
+    def store(self, rig, tmp_path):
+        """A real History for the bridge's controller, in the test's own dir."""
+        bridge, _ = rig
+        bridge._dictation_history = DictationHistory(tmp_path / "history")
+        return bridge._dictation_history
 
-    def test_it_is_copied_when_the_run_was_not_kept(self, rig):
-        bridge, fake = rig
-        bridge._dictation_controller()._last_draft_recorded = False
+    def _show_draft(self, bridge, store, draft="a draft", *, kept=True):
+        """Finish a write run through the controller's own success path, so
+        the draft reaches the preview exactly as Claude's answer would.
+        Returns its History id ("" when History is off)."""
+        ctl = bridge._dictation_controller()
+        request = object()
+        ctl._purpose = "write"
+        ctl._record_history = kept
+        ctl._request = request
+        ctl._on_polished(request, "write it", draft)
+        entries = store.entries()
+        assert len(entries) == (1 if kept else 0)
+        return entries[0]["id"] if kept else ""
+
+    def _errors(self, bridge):
         errors = []
         bridge.dictationError.connect(errors.append)
+        return errors
+
+    def test_it_is_said_to_be_in_history_only_when_the_run_was_kept(self, rig, store):
+        bridge, fake = rig
+        self._show_draft(bridge, store)
+        errors = self._errors(bridge)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            assert bridge.insertDictationDraft("a draft") == "unknown"
+        assert "saved in History" in errors[0]
+        assert copied.call_count == 0
+
+    def test_it_is_copied_when_the_run_was_not_kept(self, rig, store):
+        bridge, fake = rig
+        self._show_draft(bridge, store, kept=False)
+        errors = self._errors(bridge)
         fake.drop_next = 1
         with patch.object(bridge, "_copy_to_clipboard", return_value=True) as copied:
             assert bridge.insertDictationDraft("a draft") == "unknown"
@@ -650,16 +677,62 @@ class TestADraftWhoseSendFailed:
         assert "copied" in errors[0]
         assert "History" not in errors[0]
 
-    def test_it_is_not_copied_when_auto_copy_is_off(self, rig):
+    def test_an_entry_deleted_while_the_preview_is_open_is_not_claimed(self, rig, store):
+        # The preview is non-modal: History can be opened and the entry
+        # deleted between draftReady and Insert.
+        bridge, fake = rig
+        entry_id = self._show_draft(bridge, store)
+        assert store.delete(entry_id)
+        errors = self._errors(bridge)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard", return_value=True) as copied:
+            assert bridge.insertDictationDraft("a draft") == "unknown"
+        copied.assert_called_once_with("a draft")
+        assert "History" not in errors[0] and "copied" in errors[0]
+
+    def test_a_deleted_entry_with_auto_copy_off_leaves_the_preview_holding_it(self, rig, store):
         bridge, fake = rig
         bridge._dictation_config.auto_copy = False
-        errors = []
-        bridge.dictationError.connect(errors.append)
+        entry_id = self._show_draft(bridge, store)
+        assert store.delete(entry_id)
+        errors = self._errors(bridge)
         fake.drop_next = 1
         with patch.object(bridge, "_copy_to_clipboard") as copied:
-            bridge.insertDictationDraft("a draft")
+            assert bridge.insertDictationDraft("a draft") == "unsaved"
         assert copied.call_count == 0
         assert "History" not in errors[0] and "copied" not in errors[0]
+        assert "stays open" in errors[0]
+
+    def test_an_entry_holding_another_draft_is_not_claimed(self, rig, store):
+        bridge, fake = rig
+        bridge._dictation_config.auto_copy = False
+        self._show_draft(bridge, store, draft="an older draft")
+        errors = self._errors(bridge)
+        fake.drop_next = 1
+        assert bridge.insertDictationDraft("a draft") == "unsaved"
+        assert "History" not in errors[0]
+
+    def test_it_is_not_copied_when_auto_copy_is_off(self, rig, store):
+        bridge, fake = rig
+        bridge._dictation_config.auto_copy = False
+        self._show_draft(bridge, store, kept=False)
+        errors = self._errors(bridge)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            assert bridge.insertDictationDraft("a draft") == "unsaved"
+        assert copied.call_count == 0
+        assert "History" not in errors[0] and "copied" not in errors[0]
+
+    def test_it_is_not_copied_in_privacy_mode(self, rig, store):
+        bridge, fake = rig
+        self._show_draft(bridge, store, kept=False)
+        bridge.setPrivacyMode(True)
+        errors = self._errors(bridge)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            assert bridge.insertDictationDraft("a draft") == "unsaved"
+        assert copied.call_count == 0
+        assert "copied" not in errors[0]
 
     def test_withheld_input_keeps_the_preview_and_says_nothing(self, rig):
         bridge, fake = rig
