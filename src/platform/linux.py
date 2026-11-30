@@ -1022,14 +1022,18 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             and "--escape=0" in argv
         ):
             # The flavour probe was unrecognised and 1.x was assumed.  An
-            # immediate refusal here means a 0.1.x that does not know
-            # ``--escape``: nothing was typed, so one retry without it is safe.
-            argv = [a for a in argv if a != "--escape=0"]
-            retry = _run(argv, timeout=timeout)
-            if self._succeeded(retry):
-                self._ydotool_flavour = "named"
-                _logger.info("ydotool generation: named keys (it refused --escape)")
-                result = retry
+            # immediate refusal is either a 0.1.x that does not know
+            # ``--escape`` or a 1.x whose ydotoold was down (it exits 2 before
+            # parsing options).  Nothing was typed either way, so ask the probe
+            # again now and retry once in the syntax it names.  A retry that
+            # merely succeeds proves nothing: a daemon that came back in
+            # between would accept 0.1.x's argv too, and caching "named" from
+            # it sent every later key as a name 1.x reads as keycode 0.
+            self._probe_retry_at = 0.0
+            self._ydotool_mode()
+            if self._ydotool_flavour is not None:
+                argv, timeout = self._type_argv(text)
+                result = _run(argv, timeout=timeout)
         if not self._succeeded(result):
             self._mark_undelivered(nothing_sent=False)
         if "shift" in self._held():

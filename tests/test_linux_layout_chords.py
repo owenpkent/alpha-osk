@@ -364,12 +364,59 @@ class TestAnUnrecognisedFlavour:
         synth._probe_retry_at = 1e12  # the probe is not asked again here
         return synth, run
 
-    def test_a_refused_escape_option_is_retried_without_it_once(self, monkeypatch):
-        synth, run = self._unknown(monkeypatch, [2, 0])
+    @staticmethod
+    def _answering(monkeypatch, help_text, type_codes):
+        """Probe answers *help_text*; each ``type`` takes the next exit code."""
+        codes = list(type_codes)
+        calls: List[List[str]] = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[1:3] == ["key", "--help"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=help_text, stderr="")
+            code = codes.pop(0) if codes else 0
+            return subprocess.CompletedProcess(cmd, code, stdout="", stderr="")
+
+        monkeypatch.setattr(linux_mod, "_probe_keyboard_layout", lambda: "us")
+        monkeypatch.setattr(linux_mod, "_run", run)
+        synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
+        synth._tool = "ydotool"
+        synth._ydotool_flavour = None
+        synth._held_mods = set()
+        synth._probe_retry_at = 1e12  # only the refusal may re-ask
+        return synth, calls
+
+    def test_a_refusal_from_zero_point_one_retries_without_escape(self, monkeypatch):
+        usage = "Usage: key ... Each key sequence can be any number of modifiers"
+        synth, calls = self._answering(monkeypatch, usage, [2, 0])
         synth.send_text("hi")
-        assert "--escape=0" in run.calls[0] and "--escape=0" not in run.calls[1]
+        types = [c for c in calls if c[1] == "type"]
+        assert "--escape=0" in types[0] and "--escape=0" not in types[1]
         assert synth._ydotool_flavour == "named"
         assert synth.take_undelivered() is False
+
+    def test_a_one_x_daemon_back_for_the_retry_stays_raw(self, monkeypatch):
+        # Seen live on ydotool 1.0.4: the daemon was down for the probe and the
+        # first type (exit 2), then up for the retry.  The old retry dropped
+        # --escape=0, succeeded and cached "named", so Enter went out as
+        # ``ydotool key enter`` and typed nothing.
+        help_1x = "Syntax: <keycode>:<pressed>"
+        synth, calls = self._answering(monkeypatch, help_1x, [2, 0])
+        synth.send_text("C:\\notes")
+        types = [c for c in calls if c[1] == "type"]
+        assert all("--escape=0" in c for c in types) and len(types) == 2
+        assert synth._ydotool_flavour == "raw"
+        assert synth.take_undelivered() is False
+        synth.send_key("Return")
+        assert calls[-1] == ["ydotool", "key", f"{CODES['Return']}:1", f"{CODES['Return']}:0"]
+
+    def test_a_probe_still_unsure_does_not_retry_or_cache(self, monkeypatch):
+        no_daemon = "failed to connect socket `/run/user/1000/.ydotool_socket': Connection refused"
+        synth, calls = self._answering(monkeypatch, no_daemon, [2, 0])
+        synth.send_text("hi")
+        assert len([c for c in calls if c[1] == "type"]) == 1
+        assert synth._ydotool_flavour is None
+        assert synth.take_undelivered() is True
 
     def test_a_known_generation_is_never_retried(self, monkeypatch):
         synth, run = self._unknown(monkeypatch, [2], flavour="raw")
