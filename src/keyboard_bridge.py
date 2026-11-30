@@ -1413,13 +1413,20 @@ class KeyboardBridge(QObject):
 
         The callers update `_current_word` and `_context_buffer` around the
         send, as if it arrived, and they have no return value to tell them
-        otherwise.  Rather than thread one through every keystroke path,
-        the context is dropped once the path has finished
-        (`_settle_undelivered_input`): what is on screen is no longer what
+        otherwise.  So the loss is remembered here and the context dropped
+        by `_settle_undelivered_input`: what is on screen is no longer what
         the buffers say, which is the same position as after an edit we did
         not see.  Regression: ydotool withheld an `h` behind a stuck
         modifier, the `i` after it arrived, and the `history` pill typed
         `story` after the lone `i`.
+
+        Every path that learns or counts something settles straight after
+        its own send and stops there (a Space that did not arrive completed
+        no word).  The zero timer is for the sends nothing checks at once:
+        an auto-space, a snippet, a dictated phrase.
+
+        A keystroke the synthesizer knows in advance it will not send never
+        gets this far; see `_input_withheld`.
         """
         # `is True`: a test's bare mock synthesizer answers with a Mock.
         if self._synth.take_undelivered() is True:
@@ -1435,6 +1442,23 @@ class KeyboardBridge(QObject):
         _logger.warning("Input was not delivered; typing context dropped")
         self._reset_after_unseen_edit()
         return True
+
+    def _input_withheld(self) -> bool:
+        """True if the synthesizer would refuse this keystroke with none of it sent.
+
+        Asked at the top of a keystroke path, before it records anything.
+        A key that is certain not to go out is refused whole, so the context
+        from before it stands: with the second `o` of `oops` withheld and
+        then retyped, the prefix is the `oo` on screen and the pill types
+        `ps`.  Dropping the context there (the answer to a send whose fate
+        is unknown, see `_note_delivery`) forgot the first `o`, which had
+        arrived, and the pill made `ooops`.
+        """
+        # `is True`: a test's bare mock synthesizer answers with a Mock.
+        if self._synth.withholding_input() is True:
+            _logger.warning("Keystroke refused: the synthesizer is withholding input")
+            return True
+        return False
 
     # ------------------------------------------------------------------
     #  Study capture
@@ -2037,8 +2061,10 @@ class KeyboardBridge(QObject):
         # prediction state with this keystroke.
         # Any character touches the text, so the completion just made is no
         # longer the one being undone.  A sentence mark below sets it again.
-        self._undoable = None
         self._settle_undelivered_input()
+        if self._input_withheld():
+            return
+        self._undoable = None
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
@@ -2139,6 +2165,12 @@ class KeyboardBridge(QObject):
                     self._send_key(char, hold_seconds=self._key_hold_seconds())
                 else:
                     self._send_text(char)
+            if self._settle_undelivered_input():
+                # The character may not be on screen, so nothing below may
+                # record it as typed or learn from it (a sentence mark that
+                # did not arrive ended no sentence).
+                self._release_sticky_modifiers()
+                return
 
         # Privacy mode — send keystrokes but don't learn or predict
         if self._privacy_mode:
@@ -2387,6 +2419,11 @@ class KeyboardBridge(QObject):
             return
 
         self._settle_undelivered_input()
+        # A function key is left to the synthesizer's own decision: it may
+        # carry a programmed chord naming the very modifier that is owed a
+        # key-up, which is sent (and pays the debt).
+        if key_name not in FUNCTION_KEYS and self._input_withheld():
+            return
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
@@ -2475,8 +2512,15 @@ class KeyboardBridge(QObject):
                 # it (arrows, F-keys, space, Return are common in-game commands).
                 self._send_key(xdotool_key, hold_seconds=self._key_hold_seconds())
 
+        # A send the synthesizer could not vouch for is settled here, before
+        # the branches below commit anything.  A Space that did not arrive
+        # completed no word: learning it first left a sighting that the
+        # Backspace after it could not retract (the reset had dropped the
+        # undo marker), and three of them promoted a word never completed.
+        undelivered = self._settle_undelivered_input()
+
         # Privacy mode — send the key but don't track context or learn
-        if self._privacy_mode:
+        if self._privacy_mode or undelivered:
             pass
         elif key_name == "space" and chord:
             # Ctrl/Alt/Win+Space is not a space (IME switch, completion
@@ -3091,6 +3135,8 @@ class KeyboardBridge(QObject):
         was_token_pill = word in self._token_pill_words and word in self._predictions
         if self._settle_undelivered_input() and was_token_pill:
             return
+        if self._input_withheld():
+            return
         # Structured-token pills take a different insert path entirely:
         # what they display is not what they type, and the prefix they
         # continue is `_raw_token`, which the word path below never looks
@@ -3117,10 +3163,10 @@ class KeyboardBridge(QObject):
         # Suppressed in privacy mode (analytics is persisted usage data); the
         # word is still inserted below regardless: the user tapped the pill,
         # so the text must reach the target app either way.
-        if not self._privacy_mode:
-            rank = self._predictions.index(word) + 1 if word in self._predictions else 1
-            saved = len(word) - len(self._current_word) + 1  # +1 for auto-space
-            self._analytics.record_prediction_selected(word, rank, keystrokes_saved=max(0, saved))
+        # Worked out here, recorded once the insert below has gone out.
+        offered = word
+        rank = self._predictions.index(word) + 1 if word in self._predictions else 1
+        saved = len(word) - len(self._current_word) + 1  # +1 for auto-space
 
         # Complete the word by typing only the suffix (characters the user
         # hasn't typed yet) plus a space.  This avoids Backspace and
@@ -3183,6 +3229,15 @@ class KeyboardBridge(QObject):
                 # Casing differs (e.g. "iph"→"iPhone") or prefix mismatch —
                 # select the typed letters and overwrite with the correct word.
                 self._replace_text(len(self._current_word), word + " ")
+        # An insert the synthesizer could not vouch for counts for nothing
+        # and teaches nothing: the word may not be on screen, and the reset
+        # has already dropped the context it would have joined.
+        if self._settle_undelivered_input():
+            return
+        if not self._privacy_mode:
+            self._analytics.record_prediction_selected(
+                offered, rank, keystrokes_saved=max(0, saved)
+            )
         # All three paths append an auto-space; flag it so the next
         # keystroke (if it's punctuation) can elide it cleanly.
         self._auto_space_pending = True
@@ -3391,6 +3446,8 @@ class KeyboardBridge(QObject):
         value = self._snippets.get_value(index)
         if not value:
             return
+        if self._input_withheld():
+            return
         self._commit_verbatim_insert(value)
 
     # ------------------------------------------------------------------
@@ -3442,8 +3499,12 @@ class KeyboardBridge(QObject):
         """
         if self._edit_mode_active or not glyph:
             return False
+        if self._input_withheld():
+            return False
         self._commit_verbatim_insert(glyph)
-        return True
+        # False as well when the send could not be vouched for, so the
+        # picker says so and keeps the glyph out of Recent.
+        return not self._settle_undelivered_input()
 
     # --- Snippet auto-detection ----------------------------------------
 
@@ -4285,18 +4346,8 @@ class KeyboardBridge(QObject):
             suffix_only,
         )
 
-        if not self._privacy_mode:
-            rank = self._predictions.index(word) + 1 if word in self._predictions else 1
-            # Deliberately not record_prediction_selected: that one feeds
-            # the value into word_freq, and a phone number has no place
-            # in the dashboard's Top Words or in the backup archive.
-            #
-            # The saving is what the pill spared the user typing, which is
-            # the pill minus what they had already typed -- not the length
-            # of the retype the replace path happens to send.
-            self._analytics.record_token_prediction_selected(
-                rank, keystrokes_saved=max(0, len(word) - len(typed)) + len(trailing)
-            )
+        # Worked out here, recorded once the insert below has gone out.
+        rank = self._predictions.index(word) + 1 if word in self._predictions else 1
 
         # A pill tap is a keystroke, so it runs the same verbatim-insert
         # prologue every other insert path does (see
@@ -4328,6 +4379,22 @@ class KeyboardBridge(QObject):
                 self._send_text(added + trailing)
             else:
                 self._replace_text(len(typed), word + trailing)
+
+        # Same rule as pressPrediction: an insert the synthesizer could not
+        # vouch for counts for nothing and teaches nothing.
+        if self._settle_undelivered_input():
+            return
+        if not self._privacy_mode:
+            # Deliberately not record_prediction_selected: that one feeds
+            # the value into word_freq, and a phone number has no place
+            # in the dashboard's Top Words or in the backup archive.
+            #
+            # The saving is what the pill spared the user typing, which is
+            # the pill minus what they had already typed -- not the length
+            # of the retype the replace path happens to send.
+            self._analytics.record_token_prediction_selected(
+                rank, keystrokes_saved=max(0, len(word) - len(typed)) + len(trailing)
+            )
 
         if not self._privacy_mode:
             # The buffer mirrors the screen, and all three branches above
@@ -5180,6 +5247,8 @@ class KeyboardBridge(QObject):
             # (the edit surfaces take one character at a time).  Dropping
             # the phrase beats typing it into the app behind the popup,
             # which is not where the user is looking.
+            return False
+        if self._input_withheld():
             return False
 
         deferred_space, _ = self._begin_verbatim_insert()
@@ -6983,6 +7052,8 @@ class KeyboardBridge(QObject):
         # pressPrediction.
         self._check_password_field_sync()
         self._settle_undelivered_input()
+        if self._input_withheld():
+            return
         # A structured token is not a word, and this path is word-shaped
         # throughout: it replaces `len(_current_word)` characters, which
         # is only part of the typed run (leaving "555-555-123-9999" on
@@ -6998,6 +7069,15 @@ class KeyboardBridge(QObject):
             return
         self._undoable = None
 
+        # Insert the edited word (same as pressPrediction but with edited
+        # text). Not gated: the user explicitly typed and saved this
+        # correction, so it must still reach the target app.  Sent before
+        # anything is learned, so an insert the synthesizer could not vouch
+        # for teaches nothing.
+        self._replace_text(len(self._current_word), edited + " ")
+        if self._settle_undelivered_input():
+            return
+
         # Learn the preferred capitalization. Suppressed in privacy mode:
         # this persists into the model, same as pressPrediction's guards.
         if not self._privacy_mode:
@@ -7005,11 +7085,6 @@ class KeyboardBridge(QObject):
             self._predictor.learn_from_selection(self._context_buffer, edited, explicit=corrected)
             self._predictor.set_capitalization(edited, edited)
             self._note_selected_word_in_sentence(edited)
-
-        # Insert the edited word (same as pressPrediction but with edited
-        # text). Not gated: the user explicitly typed and saved this
-        # correction, so it must still reach the target app.
-        self._replace_text(len(self._current_word), edited + " ")
 
         # Update context. Suppressed in privacy mode: feeds predict() /
         # learn_from_selection() on the next call, same reasoning as

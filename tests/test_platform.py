@@ -1608,6 +1608,68 @@ class TestLinuxYdotoolReportsUndeliveredInput:
         assert FakeOSKeyboard().take_undelivered() is False
 
 
+class TestLinuxYdotoolSaysWhenItWillWithholdInput:
+    """``withholding_input`` answers before a send, so the bridge can refuse the key whole.
+
+    Regression: the bridge only heard about a withheld key afterwards and
+    dropped its whole typing context, including the letters that had arrived
+    (``o``, a withheld ``o``, ``o`` again, and the ``oops`` pill made ``ooops``).
+    """
+
+    def _owed_ctrl(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth.hold_modifier("ctrl")
+        f.fail_next = 1
+        f.synth.release_modifier("ctrl")
+        return f
+
+    def test_nothing_owed_is_not_withholding_and_costs_no_call(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        assert f.synth.withholding_input() is False
+        assert f.calls == []
+
+    def test_an_unpaid_key_up_is_withholding(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1  # the payment fails
+        assert f.synth.withholding_input() is True
+        assert f.calls[-1] == ["ydotool", "key", "29:0"]
+
+    def test_asking_marks_nothing_undelivered(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1
+        assert f.synth.withholding_input() is True
+        assert f.synth.take_undelivered() is False
+
+    def test_asking_pays_the_debt_once_the_daemon_is_back(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        assert f.synth.withholding_input() is False
+        assert f.owed() == set()
+        n = len(f.calls)
+        f.synth.send_key("o")
+        assert f.calls[n:] == [["ydotool", "key", "24:1", "24:0"]]
+
+    def test_a_key_sent_after_a_refusal_was_lifted_reports_nothing(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1
+        assert f.synth.withholding_input() is True
+        assert f.synth.withholding_input() is False
+        f.synth.send_key("o")
+        assert f.synth.take_undelivered() is False
+
+    def test_xdotool_never_withholds(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.synth._tool = "xdotool"
+        f.fail_next = 1
+        n = len(f.calls)
+        assert f.synth.withholding_input() is False
+        assert len(f.calls) == n
+
+    def test_the_base_default_is_false(self):
+        from tests.fake_os_keyboard import FakeOSKeyboard
+
+        assert FakeOSKeyboard().withholding_input() is False
+
+
 class TestLinuxTypeTimeout:
     """A long insert must not be killed at the 2 s default.
 

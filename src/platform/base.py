@@ -240,6 +240,17 @@ class KeySynthesizerBase(ABC):
         """
         return False
 
+    def withholding_input(self) -> bool:
+        """True if ordinary input sent now would be refused with none of it sent.
+
+        The bridge asks before a keystroke records anything, so a key the
+        backend is certain to withhold is refused whole and the typing
+        context from before it stands.  ``take_undelivered`` covers the
+        other case: a send that failed after it started, or whose result
+        is not known.  The default is False.
+        """
+        return False
+
     def replace_text(self, backspace_count: int, text: str) -> None:
         """
         Atomically erase *backspace_count* characters then type *text*.

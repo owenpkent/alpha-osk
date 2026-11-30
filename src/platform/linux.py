@@ -611,6 +611,16 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         undelivered, self._undelivered = self._undelivered, False
         return undelivered
 
+    def withholding_input(self) -> bool:
+        """True while a modifier key-up is owed to ydotool and cannot be paid.
+
+        The test ``_held_back`` applies inside a send (the debt is retried
+        first), asked ahead of the send so the bridge can refuse the
+        keystroke before it records it.  Nothing was attempted, so this
+        does not mark input as undelivered.
+        """
+        return self._tool == "ydotool" and not self._pay_debts()
+
     @staticmethod
     def _succeeded(result: "Optional[subprocess.CompletedProcess[str]]") -> bool:
         return result is not None and result.returncode == 0

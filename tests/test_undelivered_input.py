@@ -1,11 +1,18 @@
-"""The bridge drops its typing context when the synthesizer says input was lost.
+"""What the bridge does when the synthesizer cannot deliver a keystroke.
 
-Regression: ydotool withheld an ``h`` behind a stuck modifier, the bridge
-kept ``h`` in ``_current_word`` as though it had arrived, the ``i`` after it
-did arrive, and the ``history`` pill then typed only ``story`` after the lone
-``i``.  The send methods return nothing, so the synthesizer reports a lost
-send through ``take_undelivered`` and the bridge settles the context before
-the next keystroke (and on a zero timer if none comes).
+Two cases, and they are handled differently.
+
+A send that failed after it started, or whose result is unknown
+(``take_undelivered``): the bridge drops its typing context, and nothing the
+keystroke would have learned or counted is recorded.  Regression: ydotool
+lost an ``h``, the bridge kept it in ``_current_word``, the ``i`` after it
+arrived, and the ``history`` pill typed only ``story`` after the lone ``i``.
+Later: a Space that failed still counted a sighting of the word before it.
+
+A keystroke the synthesizer knows it will not send (``withholding_input``):
+the bridge refuses it whole and keeps the context from before it.
+Regression: ``o``, a withheld ``o``, ``o`` again left ``oo`` on screen and
+``o`` in the bridge, and the ``oops`` pill made ``ooops``.
 
 Every case types into ``tests/fake_os_keyboard.FakeOSKeyboard`` (a subclass
 that can lose sends) and reads the editor's text from it.
@@ -27,19 +34,37 @@ from tests.fake_os_keyboard import FakeOSKeyboard
 
 
 class DroppingKeyboard(FakeOSKeyboard):
-    """A fake OS that loses the next ``drop_next`` sends and reports it once."""
+    """A fake OS that fails sends the two ways the Linux synthesizer can.
+
+    ``drop_next``: that many sends are lost after they were attempted, and
+    the loss is reported once through ``take_undelivered``.
+
+    ``withhold``: nothing is sent at all.  ``withholding_input`` says so
+    ahead of time, and a send made anyway is lost and reported.
+
+    ``attempts`` counts the sends the bridge asked for, delivered or not.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.drop_next = 0
+        self.withhold = False
+        self.attempts = 0
         self._lost = False
 
     def _drops(self) -> bool:
+        self.attempts += 1
+        if self.withhold:
+            self._lost = True
+            return True
         if self.drop_next > 0:
             self.drop_next -= 1
             self._lost = True
             return True
         return False
+
+    def withholding_input(self) -> bool:
+        return self.withhold
 
     def send_key(self, key_name, modifiers=None, hold_seconds=0.0):
         if not self._drops():
@@ -198,13 +223,268 @@ class TestAWordWhoseLetterWasLostIsNotLearned:
         assert "lesnark" in bridge._predictor._ngram.user_vocab
 
 
+def _sightings(bridge: KeyboardBridge, word: str) -> int:
+    """How often the model has counted *word* towards its three-sighting gate."""
+    return bridge._predictor._ngram._candidate_counts.get(word, 0)
+
+
+class TestAFailedBoundaryTeachesNothing:
+    """A word is learned at the key that ends it, so that key has to arrive."""
+
+    def test_a_delivered_space_counts_the_word_once(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark ")
+        assert fake.text == "lesnark "
+        assert _sightings(bridge, "lesnark") == 1
+
+    def test_a_failed_space_then_backspace_leaves_no_sighting(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark")
+        fake.drop_next = 1
+        bridge.pressSpecialKey("space")
+        bridge.pressSpecialKey("backspace")
+        assert fake.text == "lesnar"
+        assert _sightings(bridge, "lesnark") == 0
+
+    def test_a_failed_space_alone_leaves_no_sighting(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark")
+        fake.drop_next = 1
+        bridge.pressSpecialKey("space")
+        _settle_events()
+        assert _sightings(bridge, "lesnark") == 0
+
+    def test_three_failed_spaces_do_not_promote_the_word(self, rig):
+        bridge, fake = rig
+        for _ in range(3):
+            _type(bridge, "lesnark")
+            fake.drop_next = 1
+            bridge.pressSpecialKey("space")
+        assert fake.text == "lesnarklesnarklesnark"
+        assert "lesnark" not in bridge._predictor._ngram.user_vocab
+        assert _sightings(bridge, "lesnark") == 0
+
+    def test_a_failed_return_leaves_no_sighting(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark")
+        fake.drop_next = 1
+        bridge.pressSpecialKey("return")
+        assert _sightings(bridge, "lesnark") == 0
+
+    def test_a_delivered_full_stop_counts_the_word_once(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark")
+        bridge.pressKey(".")
+        assert _sightings(bridge, "lesnark") == 1
+
+    def test_a_failed_full_stop_leaves_no_sighting(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark")
+        fake.drop_next = 1
+        bridge.pressKey(".")
+        assert fake.text == "lesnark"
+        assert _sightings(bridge, "lesnark") == 0
+        assert bridge._current_word == ""
+
+
+class TestAFailedInsertCountsForNothing:
+    """A pill, an edited pill and a glyph: sent first, recorded only if it arrived."""
+
+    def test_a_delivered_pill_is_counted_and_learned(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        with (
+            patch.object(bridge._analytics, "record_prediction_selected") as counted,
+            patch.object(bridge._predictor, "learn_from_selection") as learned,
+        ):
+            bridge.pressPrediction("hello")
+        assert fake.text == "hello "
+        assert counted.call_count == 1
+        assert learned.call_count == 1
+
+    def test_a_failed_pill_is_neither_counted_nor_learned(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        fake.drop_next = 1
+        with (
+            patch.object(bridge._analytics, "record_prediction_selected") as counted,
+            patch.object(bridge._predictor, "learn_from_selection") as learned,
+        ):
+            bridge.pressPrediction("hello")
+        assert fake.text == "hel"
+        assert counted.call_count == 0
+        assert learned.call_count == 0
+        assert bridge._context_buffer == ""
+
+    def test_a_delivered_edited_pill_is_learned(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        with (
+            patch.object(bridge._predictor, "learn_from_selection") as learned,
+            patch.object(bridge._predictor, "set_capitalization") as cased,
+        ):
+            bridge.editPrediction("hello", "Hello")
+        assert fake.text == "Hello "
+        assert learned.call_count == 1
+        assert cased.call_count == 1
+
+    def test_a_failed_edited_pill_is_not_learned(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        fake.drop_next = 1
+        with (
+            patch.object(bridge._predictor, "learn_from_selection") as learned,
+            patch.object(bridge._predictor, "set_capitalization") as cased,
+        ):
+            bridge.editPrediction("hello", "Hello")
+        assert fake.text == "hel"
+        assert learned.call_count == 0
+        assert cased.call_count == 0
+
+    def test_a_delivered_glyph_reports_success(self, rig):
+        bridge, fake = rig
+        assert bridge.insertGlyph("+") is True
+        assert fake.text == "+"
+
+    def test_a_failed_glyph_reports_failure(self, rig):
+        bridge, fake = rig
+        fake.drop_next = 1
+        assert bridge.insertGlyph("+") is False
+        assert fake.text == ""
+
+
+class TestAWithheldKeystrokeIsRefusedWhole:
+    """The synthesizer says in advance it will send nothing, so nothing is recorded."""
+
+    def test_the_letters_that_arrived_stay_the_prefix(self, rig):
+        bridge, fake = rig
+        _type(bridge, "o")
+        fake.withhold = True
+        bridge.pressKey("o")
+        _settle_events()
+        fake.withhold = False
+        bridge.pressKey("o")
+        assert fake.text == "oo"
+        assert bridge._current_word == "oo"
+        bridge.pressPrediction("oops")
+        assert fake.text == "oops "
+
+    def test_the_synthesizer_is_not_asked_to_send(self, rig):
+        bridge, fake = rig
+        fake.withhold = True
+        bridge.pressKey("o")
+        bridge.pressSpecialKey("space")
+        bridge.pressSpecialKey("backspace")
+        bridge.pressSpecialKey("tab")
+        bridge.pressPrediction("oops")
+        bridge.editPrediction("oops", "Oops")
+        assert fake.attempts == 0
+
+    def test_a_withheld_space_completes_no_word(self, rig):
+        bridge, fake = rig
+        _type(bridge, "lesnark")
+        fake.withhold = True
+        bridge.pressSpecialKey("space")
+        assert _sightings(bridge, "lesnark") == 0
+        assert bridge._current_word == "lesnark"
+        fake.withhold = False
+        bridge.pressSpecialKey("space")
+        assert fake.text == "lesnark "
+        assert _sightings(bridge, "lesnark") == 1
+
+    def test_a_withheld_backspace_leaves_the_word_alone(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        fake.withhold = True
+        bridge.pressSpecialKey("backspace")
+        assert bridge._current_word == "hel"
+        fake.withhold = False
+        bridge.pressSpecialKey("backspace")
+        assert fake.text == "he"
+        assert bridge._current_word == "he"
+
+    def test_a_withheld_pill_is_neither_typed_nor_learned(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        fake.withhold = True
+        with (
+            patch.object(bridge._analytics, "record_prediction_selected") as counted,
+            patch.object(bridge._predictor, "learn_from_selection") as learned,
+        ):
+            bridge.pressPrediction("hello")
+        assert counted.call_count == 0
+        assert learned.call_count == 0
+        assert bridge._current_word == "hel"
+        fake.withhold = False
+        bridge.pressPrediction("hello")
+        assert fake.text == "hello "
+
+    def test_a_withheld_glyph_reports_failure(self, rig):
+        bridge, fake = rig
+        fake.withhold = True
+        assert bridge.insertGlyph("+") is False
+        assert fake.attempts == 0
+
+    def test_a_function_key_is_left_to_the_synthesizer(self, rig):
+        """It may carry a programmed chord that names, and so pays, the owed modifier."""
+        bridge, fake = rig
+        fake.withhold = True
+        bridge.pressSpecialKey("f5")
+        assert fake.attempts == 1
+
+    def test_with_nothing_withheld_every_key_is_sent(self, rig):
+        bridge, fake = rig
+        bridge.pressKey("o")
+        bridge.pressSpecialKey("space")
+        assert fake.attempts == 2
+        assert fake.text == "o "
+
+
 class TestATokenPillAfterALostCharacter:
-    def test_the_tap_types_nothing(self, rig):
+    def test_a_delivered_at_sign_offers_the_domain(self, rig):
+        bridge, fake = rig
+        _type(bridge, "owen")
+        bridge.pressKeyLiteral("@")
+        assert bridge.isTokenPill("gmail.com")
+
+    def test_a_lost_at_sign_offers_no_domain(self, rig):
         bridge, fake = rig
         _type(bridge, "owen")
         fake.drop_next = 1
         bridge.pressKeyLiteral("@")
-        assert "gmail.com" in bridge._predictions
-        assert "gmail.com" in bridge._token_pill_words
+        assert not bridge.isTokenPill("gmail.com")
+        assert bridge._predictions == []
+
+    def test_a_tap_with_a_loss_still_unsettled_types_nothing(self, rig):
+        """The loss is reported by a send nothing checks at once; the tap comes first."""
+        bridge, fake = rig
+        _type(bridge, "owen")
+        bridge.pressKeyLiteral("@")
+        assert bridge.isTokenPill("gmail.com")
+        fake._lost = True
+        bridge._note_delivery()
         bridge.pressPrediction("gmail.com")
-        assert fake.text == "owen"
+        assert fake.text == "owen@"
+
+    def test_a_failed_tap_is_neither_counted_nor_learned(self, rig):
+        bridge, fake = rig
+        _type(bridge, "owen")
+        bridge.pressKeyLiteral("@")
+        fake.drop_next = 1
+        with (
+            patch.object(bridge._analytics, "record_token_prediction_selected") as counted,
+            patch.object(bridge._predictor, "learn_token") as learned,
+        ):
+            bridge.pressPrediction("gmail.com")
+        assert fake.text == "owen@"
+        assert counted.call_count == 0
+        assert learned.call_count == 0
+
+    def test_a_delivered_tap_is_counted(self, rig):
+        bridge, fake = rig
+        _type(bridge, "owen")
+        bridge.pressKeyLiteral("@")
+        with patch.object(bridge._analytics, "record_token_prediction_selected") as counted:
+            bridge.pressPrediction("gmail.com")
+        assert fake.text == "owen@gmail.com"
+        assert counted.call_count == 1
