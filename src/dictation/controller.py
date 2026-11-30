@@ -154,6 +154,9 @@ class DictationController(QObject):
         self._type_into_app = True
         self._record_history = False
         self._pcm = bytearray()
+        #: Audio captured this run whether or not history keeps it, so a
+        #: failure can tell a click from a recording.
+        self._audio_bytes = 0
         self._pcm_cap = 0
         self._run_started = 0.0
         self._request: ClaudeRequest | None = None
@@ -257,6 +260,7 @@ class DictationController(QObject):
         self._record_history = self._config.history_enabled
         self._run_text = ""
         self._pcm = bytearray()
+        self._audio_bytes = 0
         self._pcm_cap = max(1, self._config.max_seconds) * _PCM_BYTES_PER_SECOND
         self._run_started = time.monotonic()
         self._got_transcript = False
@@ -273,11 +277,19 @@ class DictationController(QObject):
         self._connect_stream(stream)
         self._stream = stream
         stream.start()
+        if self._stream is not stream:
+            # The provider failed inside `start()` (no network support, no
+            # key): `_on_stream_failed` has already reported it and gone
+            # idle, and opening the microphone now would leave it on.
+            return
 
         if not self._capture.start(self._config.device):
             # `MicrophoneCapture.start` has already emitted its own
             # message through `failed`, which lands in
             # `_on_capture_failed` and tears the run down.
+            return
+        if self._stream is not stream:
+            self._capture.stop()
             return
 
         self._max_timer.setInterval(max(1, self._config.max_seconds) * 1000)
@@ -372,6 +384,7 @@ class DictationController(QObject):
     # --- capture handlers -----------------------------------------------
 
     def _on_chunk(self, pcm: bytes) -> None:
+        self._audio_bytes += len(pcm)
         if self._stream is not None:
             self._stream.send_audio(pcm)
         if self._record_history and len(self._pcm) < self._pcm_cap:
@@ -444,9 +457,12 @@ class DictationController(QObject):
         kept = self._keep_failed_audio()
         if kept:
             self.errorRaised.emit(f"{message} The audio is saved in History.")
-        elif self._state is not DictationState.FINISHING:
-            # A flush timeout after a run in which nothing was ever heard,
-            # and with no audio worth keeping, is not news to anyone.
+        elif (
+            self._state is not DictationState.FINISHING or self._audio_bytes >= _MIN_KEPT_PCM_BYTES
+        ):
+            # Only a flush timeout after a click (under a second of audio,
+            # nothing heard) is not news.  A real recording that came back
+            # empty is, whether or not history kept the audio.
             self.errorRaised.emit(message)
         self.cancel()
 

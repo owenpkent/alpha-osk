@@ -648,9 +648,44 @@ hold here.
   PR #229). Any other code, or the same code mid-run, still fails. A plain
   `disconnected` follows the same gate: before the Metadata,
   `_on_disconnected` fails with "the connection was lost" rather than
-  emitting `closed` (it used to drop the audio the same way); mid-run it
-  still emits `closed`, because a refused key closes during the handshake
-  and the controller words that case itself.
+  emitting `closed` (it used to drop the audio the same way); during the
+  handshake it still emits `closed`, because a refused key closes then and
+  the controller words that case itself (a mid-run close is a failure, below).
+- **A hang-up we did not ask for is a failure.** Once the socket has
+  connected and `finish()` was never called, `_on_disconnected` goes
+  through `_fail("Dictation stopped: the connection was lost.")`, so the
+  controller's `_on_stream_failed` rules apply: heard text ends like a stop,
+  no text keeps the audio. A quiet `closed` there used to make
+  `_on_stream_closed` finish a run whose only transcript was an interim,
+  discarding the recording with no message. Before the connect, a close is
+  still `closed` (a refused key). A cancel disconnects the handlers first,
+  so a close after privacy mode's `cancel()` is silent.
+- **Speech during Connecting is held, not dropped.** Chunks sent before the
+  socket connects are buffered in order (`_pending`, at most
+  `MAX_PENDING_AUDIO_BYTES`: `CONNECT_TIMEOUT_MS` of 16 kHz mono s16, 320,000
+  bytes, oldest dropped first) and sent on connect in quarter-second frames (`PENDING_AUDIO_CHUNK_BYTES`,
+  8,000 bytes), before
+  `opened` and before any later chunk. `abort()` (so also `_fail` and every
+  teardown, and privacy mode's cancel) empties the buffer first: nothing
+  held is ever sent afterwards. A `finish()` before the connect defers
+  `CloseStream` until after the held audio, so a quick stop loses nothing.
+- **The flush deadline counts the backlog.** Deepgram takes audio at 1.25x
+  realtime at most, so held speech flushed at connect is still being worked
+  through when the user stops. `flush_deadline_ms(held_seconds, since_flush_s)`
+  gives `FLUSH_GRACE_MS` plus the outstanding audio over 1.25 (live audio
+  at 1x gains only 0.25x); nothing held means exactly `FLUSH_GRACE_MS`, and
+  the worst case is bounded by the 10 s hold. A flush timeout with nothing
+  heard is shown whenever at least a second of audio was captured, history
+  on or off (`DictationController._audio_bytes`); only a click stays silent.
+- **A write that fails tears the stream down for good.** Qt can emit
+  `errorOccurred` from inside `sendBinaryMessage`, and the handler aborts and
+  clears the socket before the call returns. `_on_connected` and
+  `_send_close_stream` hold the socket and re-check `self._socket is socket`
+  after every write, before arming the flush timer and before `opened`.
+- **`start()` stops if the provider failed inside it.** A provider that
+  fails synchronously (no `QtWebSockets`, no key) has already reset the
+  controller to idle by the time `stream.start()` returns; the controller
+  then neither opens the microphone nor arms a timer.
   `_on_error` logs the enum name (content-free) so the next failure can be
   told apart after the fact. Seen in the field 2026-10-26 and 2026-10-28:
   both runs kept their full text, and the user was told to check a
@@ -658,7 +693,12 @@ hold here.
 
 Tests: `tests/test_dictation.py::TestTheProviderGivesUpOnTime` and
 `::TestTheHangUpAfterAStopIsNotAnError`,
-`::TestAPlainCloseAfterAStopWaitsForTheMetadata` (a real
+`::TestAPlainCloseAfterAStopWaitsForTheMetadata`,
+`::TestSpeechDuringConnectingIsHeldNotDropped`,
+`::TestTheFlushDeadlineAccountsForTheBacklog`,
+`::TestAWriteThatFailsTearsTheStreamDownForGood`,
+`::TestTheRunLifecycle` (the fails-inside-start pair),
+`tests/test_dictation_ai.py::TestAnUnexpectedCleanCloseIsAFailure` (a real
 `DeepgramStream` over a fake socket), `tests/test_dictation_ai.py::
 TestAHangUpBeforeTheFlushFinishesKeepsTheRun` (the real provider wired to
 the real controller), `TestAFailedRunKeepsWhatWasHeard`, and the audio-only row in
