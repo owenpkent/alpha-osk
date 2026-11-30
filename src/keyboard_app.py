@@ -53,7 +53,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Optional, cast
+from typing import Any, Optional, Sequence, cast
 
 from PySide6.QtCore import QEvent, QObject, QSettings, QSharedMemory, Qt, QTimer, QUrl
 from PySide6.QtGui import QIcon, QWindow
@@ -183,7 +183,7 @@ def _icon_path() -> Path | None:
     return None
 
 
-def _setup_platform_env() -> None:
+def _setup_platform_env(argv: Sequence[str] = ()) -> None:
     """
     Apply platform-specific environment variables before QGuiApplication
     is created.
@@ -203,8 +203,9 @@ def _setup_platform_env() -> None:
     """
     if CURRENT_PLATFORM == "linux":
         os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
-    # After the xcb default, so it sees the platform Qt will really use.
-    theme = qt_platform_theme_default(os.environ, CURRENT_PLATFORM)
+    # After the xcb default, and given the command line (``-platform``
+    # wins over the environment), so it sees the platform Qt will use.
+    theme = qt_platform_theme_default(os.environ, CURRENT_PLATFORM, argv)
     if theme:
         os.environ["QT_QPA_PLATFORMTHEME"] = theme
     # Use Basic style so ScrollBar/Switch customization works without warnings
@@ -973,7 +974,7 @@ def main() -> int:
     # that.  Raise the level by hand while debugging, never in main().
 
     # Platform-specific environment setup (must happen before QApp)
-    _setup_platform_env()
+    _setup_platform_env(sys.argv)
 
     # Claim an explicit taskbar identity before any window exists, so the
     # taskbar button keeps our icon instead of reverting to the generic

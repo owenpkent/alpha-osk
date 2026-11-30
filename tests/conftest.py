@@ -137,7 +137,8 @@ os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 # 26.04 GNOME, a test module that builds a QGuiApplication without choosing
 # `offscreen` gets Qt's Wayland platform, whose default theme aborts the
 # whole worker with GLib-GIO-ERROR before any test reports. Applied through
-# the app's own rule so the suite cannot drift from what ships.
+# the app's own rule so the suite cannot drift from what ships. No argv:
+# pytest's own arguments never carry a Qt ``-platform``.
 from src.platform import qt_platform_theme_default as _qt_theme_default  # noqa: E402
 
 _suite_theme = _qt_theme_default(os.environ, "linux" if sys.platform.startswith("linux") else "")

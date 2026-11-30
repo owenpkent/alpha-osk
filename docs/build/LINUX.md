@@ -30,9 +30,13 @@ out of the box. Wayland users who prefer `ydotool` can override it:
 QT_QPA_PLATFORM=wayland python run.py
 ```
 
-Under Wayland the app defaults `QT_QPA_PLATFORMTHEME=generic` when no theme
-is set: on Ubuntu 26.04 GNOME, Qt's Wayland platform with its default (GTK)
-theme aborts at start with `GLib-GIO-ERROR ... does not contain a key named
+Whenever Qt may end up on Wayland, the app defaults
+`QT_QPA_PLATFORMTHEME=generic` when no theme is set: a `-platform wayland`
+argument (it wins over the environment), Wayland anywhere in a
+`QT_QPA_PLATFORM` list (Qt falls through to it when an earlier entry cannot
+start), or no platform named in a Wayland session (`WAYLAND_DISPLAY`, or
+`XDG_SESSION_TYPE=wayland`). The reason: on Ubuntu 26.04 GNOME, Qt's
+Wayland platform with its default (GTK) theme aborts at start with `GLib-GIO-ERROR ... does not contain a key named
 'antialiasing'`, before any window or log line (issue #276). A theme you set
 yourself, or one your desktop sets (KDE's `kde`), is kept. `xcb`, the
 default, is unaffected and keeps GTK's native file dialogs. The test suite
