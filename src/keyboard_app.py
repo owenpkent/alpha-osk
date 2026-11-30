@@ -69,6 +69,7 @@ from .platform import (
     get_config_dir,
     get_platform_info,
     macos_window,
+    qt_platform_theme_default,
     window_band,
     windows_window,
 )
@@ -189,7 +190,10 @@ def _setup_platform_env() -> None:
 
     - **Linux**: Force the ``xcb`` (X11) Qt platform adapter so the
       keyboard works correctly with ``xdotool``.  Wayland users who
-      prefer ``ydotool`` can override with ``QT_QPA_PLATFORM=wayland``.
+      prefer ``ydotool`` can override with ``QT_QPA_PLATFORM=wayland``;
+      under Wayland the ``generic`` platform theme is the default, since
+      the GTK one aborts at start on Ubuntu 26.04 GNOME
+      (``src.platform.qt_platform_theme_default``, issue #276).
     - **Windows**: No environment overrides needed — the ``windows``
       platform adapter is used automatically.
     - **macOS**: No environment overrides needed — the ``cocoa``
@@ -199,6 +203,10 @@ def _setup_platform_env() -> None:
     """
     if CURRENT_PLATFORM == "linux":
         os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+    # After the xcb default, so it sees the platform Qt will really use.
+    theme = qt_platform_theme_default(os.environ, CURRENT_PLATFORM)
+    if theme:
+        os.environ["QT_QPA_PLATFORMTHEME"] = theme
     # Use Basic style so ScrollBar/Switch customization works without warnings
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 

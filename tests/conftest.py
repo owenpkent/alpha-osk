@@ -133,6 +133,17 @@ if sys.platform == "win32":
 # unrelated modules in one worker.
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 
+# The same platform-theme default the app applies (issue #276): on Ubuntu
+# 26.04 GNOME, a test module that builds a QGuiApplication without choosing
+# `offscreen` gets Qt's Wayland platform, whose default theme aborts the
+# whole worker with GLib-GIO-ERROR before any test reports. Applied through
+# the app's own rule so the suite cannot drift from what ships.
+from src.platform import qt_platform_theme_default as _qt_theme_default  # noqa: E402
+
+_suite_theme = _qt_theme_default(os.environ, "linux" if sys.platform.startswith("linux") else "")
+if _suite_theme:
+    os.environ["QT_QPA_PLATFORMTHEME"] = _suite_theme
+
 try:
     from hypothesis import HealthCheck, Verbosity, settings
 except ImportError:  # pragma: no cover - hypothesis is a dev-only dep

@@ -50,7 +50,7 @@ import ntpath
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping, Optional
 
 if TYPE_CHECKING:
     from .base import KeySynthesizerBase
@@ -105,6 +105,30 @@ def create_key_synthesizer() -> "KeySynthesizerBase":
         raise RuntimeError(
             f"Unsupported platform: {sys.platform}. Alpha-OSK supports Linux, Windows, and macOS."
         )
+
+
+def qt_platform_theme_default(environ: "Mapping[str, str]", platform: str) -> Optional[str]:
+    """The ``QT_QPA_PLATFORMTHEME`` to set before Qt starts, or None to leave it.
+
+    On Ubuntu 26.04 GNOME, Qt's Wayland platform with the default theme
+    aborts the process at start (``GLib-GIO-ERROR``: the
+    ``org.gnome.settings-daemon.plugins.xsettings`` schema has no
+    ``antialiasing`` key any more), before a window exists, so nothing can
+    report it (issue #276).  ``generic`` starts cleanly.  Only the Wayland
+    platform is affected: ``xcb`` (the app's default) and ``offscreen``
+    start with the default theme and keep GTK's native file dialogs.
+
+    A theme the user or their desktop chose (KDE sets ``kde``) is kept.
+    The effective platform is the first entry of ``QT_QPA_PLATFORM`` (it
+    may be a ``;`` list); when that is empty Qt picks Wayland whenever
+    ``WAYLAND_DISPLAY`` is set.  Pure, so it can be tested on any OS.
+    """
+    if platform != "linux" or environ.get("QT_QPA_PLATFORMTHEME", "").strip():
+        return None
+    first = environ.get("QT_QPA_PLATFORM", "").split(";")[0].strip().lower()
+    if first.startswith("wayland") or (not first and environ.get("WAYLAND_DISPLAY")):
+        return "generic"
+    return None
 
 
 def get_platform_info() -> dict:
