@@ -744,6 +744,32 @@ def test_the_suite_renders_qml_in_the_controls_style_the_app_ships(monkeypatch):
     assert os.environ["QT_QUICK_CONTROLS_STYLE"] == suite_style
 
 
+@pytest.mark.parametrize(
+    ("platform", "before", "after"),
+    [
+        ("linux", None, "generic"),
+        ("linux", "", "generic"),
+        ("linux", "gtk3", "gtk3"),
+        ("windows", None, None),
+        ("macos", None, None),
+    ],
+)
+def test_the_qt_platform_theme_defaults_to_generic_on_linux_only(
+    monkeypatch, platform, before, after
+):
+    """Issue #276: Qt aborts on GNOME 26.04 under the GTK/portal themes."""
+    from src import keyboard_app
+
+    monkeypatch.setattr(keyboard_app, "CURRENT_PLATFORM", platform)
+    # Recorded first so teardown restores what the setdefault below would change.
+    monkeypatch.setenv("QT_QPA_PLATFORM", os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+    monkeypatch.delenv("QT_QPA_PLATFORMTHEME", raising=False)
+    if before is not None:
+        monkeypatch.setenv("QT_QPA_PLATFORMTHEME", before)
+    keyboard_app._setup_platform_env()
+    assert os.environ.get("QT_QPA_PLATFORMTHEME") == after
+
+
 def test_settings_buttons_say_why_they_are_inert_and_the_study_names_retry(pending, qapp):
     """A disabled MouseArea with no visible change is a silent dead tap."""
     bridge, _, entered, release = pending

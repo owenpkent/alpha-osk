@@ -736,6 +736,7 @@ Full write-up: `docs/build/LINUX.md` (section "Linux build"). Build: `python bui
 
 - `appimagetool` is pinned to tag `1.9.1` and verified against `APPIMAGETOOL_SHA256`: **bump the tag and the hash together**, never the mutable `continuous` tag.
 - `xdotool` / `ydotool` are not bundled; without them key synthesis silently no-ops.
+- `_setup_platform_env` defaults `QT_QPA_PLATFORMTHEME=generic` on Linux when unset or empty (issue #276, Qt aborts on Ubuntu 26.04 GNOME); a user's value is never overridden.
 
 ## Git Conventions
 

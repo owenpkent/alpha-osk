@@ -199,6 +199,11 @@ def _setup_platform_env() -> None:
     """
     if CURRENT_PLATFORM == "linux":
         os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+        # Issue #276: GNOME on Ubuntu 26.04 no longer publishes the xsettings
+        # key the GTK/portal Qt platform themes read, and Qt aborts. Not
+        # reproduced by launching Alpha-OSK itself. A user's own value wins.
+        if not os.environ.get("QT_QPA_PLATFORMTHEME"):
+            os.environ["QT_QPA_PLATFORMTHEME"] = "generic"
     # Use Basic style so ScrollBar/Switch customization works without warnings
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
 

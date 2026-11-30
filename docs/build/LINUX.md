@@ -240,6 +240,8 @@ trust a hash pasted from anywhere other than a file you fetched yourself.
 | Alpha-OSK sticky modifier stays held after quit | Old builds fired `xdotool keydown` without a matching `keyup` on shutdown | Fixed, `KeyboardBridge.shutdown()` now releases Ctrl/Alt/Win on `aboutToQuit`. Rebuild if you're on an older bundle |
 | Fresh Alpha-OSK launch inherits a stuck modifier from a prior crash | Previous instance was killed before it could release | Fixed, `KeyboardBridge.__init__` issues a defensive `keyup` on Ctrl/Alt/Shift/Super at startup (see `LinuxKeySynthesizer.reset_modifier_state()`). Launching Alpha-OSK alone clears the stuck state |
 
+**Qt platform theme.** On Linux, before the app object exists, `keyboard_app._setup_platform_env` sets `QT_QPA_PLATFORMTHEME=generic` when it is unset or empty. Reason (issue #276): GNOME on Ubuntu 26.04 no longer publishes the xsettings `antialiasing` key that Qt's GTK and xdg-desktop-portal themes read, and Qt aborts at launch. This was reported against Qt apps on that desktop and has not been verified by launching Alpha-OSK itself there. To use a different theme, set the variable yourself (for example `QT_QPA_PLATFORMTHEME=gtk3 ./alpha-osk`); a value you set is never overridden.
+
 ---
 
 ## See also
