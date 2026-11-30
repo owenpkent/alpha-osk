@@ -58,11 +58,24 @@ import ctypes
 import logging
 import os
 import sys
+import time
 from typing import Any, Callable, Optional, Protocol
 
 from .focus_probe import FocusProbe, FocusReading
+from .foreground_process import is_audio_host_exe, owning_exe_name, process_owns_juce_window
 
 _logger = logging.getLogger("PasswordDetect")
+
+# A JUCE plugin can be loaded into a running host later, and can go away, so the window scan
+# for an unchanged foreground window is repeated this often.
+_JUCE_RESCAN_S = 2.0
+
+# Re-classifications a single read may make when the foreground or focus moves under it.
+_MAX_RECLASSIFY = 2
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 class _Detector(Protocol):
@@ -790,23 +803,125 @@ if sys.platform == "win32":
             return True
 
         @staticmethod
-        def _foreground_unreachable() -> bool:
-            """True when asking UIA about the focus would only cost time.
+        def _window_unreachable(hwnd: int) -> bool:
+            """True when asking UIA about focus in *hwnd* would only cost time.
 
             A hung app cannot answer within the timeout anyway, and a UIA
             client asking its own UI thread about its own windows is the
             documented way to deadlock; our own fields are edit sessions,
             not OS text boxes.
             """
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetForegroundWindow()
             if not hwnd:
                 return False
+            user32 = ctypes.windll.user32
             if user32.IsHungAppWindow(hwnd):
                 return True
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             return pid.value == os.getpid()
+
+        # Class-level defaults: tests build detectors with ``__new__``.
+        _audio_verdict_key: Optional[tuple[int, int, int]] = None
+        _audio_verdict = False
+        _win32_detector: Optional[_WindowsWin32Detector] = None
+        _classified_hwnd = 0
+        _classified_focus_pid = 0
+        _audio_name_hit = False
+        _juce_scan_at = 0.0
+
+        @staticmethod
+        def _focus_owner(user32: Any, tid: int, fg_hwnd: int, fg_pid: int) -> tuple[int, int]:
+            """``(hwnd, pid)`` of the window holding keyboard focus in the foreground thread.
+
+            ``GetFocusedElement`` answers for that window, and a host can embed another
+            process's plugin window. Falls back to the foreground window on any failure.
+            """
+            try:
+                info = _gui_thread_info_struct()()
+                info.cbSize = ctypes.sizeof(info)
+                if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(info)) and info.hwndFocus:
+                    focus = int(info.hwndFocus)
+                    pid = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(focus, ctypes.byref(pid))
+                    if pid.value:
+                        return focus, int(pid.value)
+            except Exception:
+                pass
+            return fg_hwnd, fg_pid
+
+        def _foreground_is_audio_host(self) -> bool:
+            """True when a JUCE plugin may be loaded in the process UIA would query.
+
+            That is the foreground app and, when keyboard focus sits in another process's
+            window (an embedded bridged plugin), that process too. A process counts when it is
+            a known audio host by exe name or owns a JUCE window (``process_owns_juce_window``).
+            The exe lookups run once per ``(hwnd, pid, focus pid)`` key, so a steady foreground
+            costs two cheap user32 calls per read; a name hit stays cached, any other verdict is
+            re-scanned every ``_JUCE_RESCAN_S``. A new key (focus moving into or out of a
+            plugin) re-classifies at once. Fails towards asking UIA, as before.  The window it
+            judged and the focus owner's pid are left in ``_classified_hwnd`` and
+            ``_classified_focus_pid`` for ``read_focus`` to check again.
+            """
+            try:
+                user32 = ctypes.windll.user32
+                hwnd = user32.GetForegroundWindow()
+                self._classified_hwnd = int(hwnd or 0)
+                if not hwnd:
+                    return False
+                pid = wintypes.DWORD(0)
+                tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                focus_hwnd, focus_pid = self._focus_owner(user32, tid, int(hwnd), int(pid.value))
+                self._classified_focus_pid = focus_pid
+                key = (int(hwnd), int(pid.value), focus_pid)
+                now = _monotonic()
+                if key != self._audio_verdict_key:
+                    hit = is_audio_host_exe(owning_exe_name(hwnd))
+                    if not hit and focus_pid != key[1]:
+                        hit = is_audio_host_exe(owning_exe_name(focus_hwnd))
+                    self._audio_name_hit = hit
+                    self._audio_verdict_key = key
+                    rescan = not hit
+                elif self._audio_name_hit:
+                    return True
+                else:
+                    rescan = now - self._juce_scan_at >= _JUCE_RESCAN_S
+                verdict = True if self._audio_name_hit else self._audio_verdict
+                if rescan:
+                    verdict = process_owns_juce_window(key[1]) or (
+                        focus_pid != key[1] and process_owns_juce_window(focus_pid)
+                    )
+                    self._juce_scan_at = now
+                if verdict != self._audio_verdict:
+                    _logger.debug("UIA audio-host verdict is now %s", verdict)
+                    self._audio_verdict = verdict
+                return self._audio_verdict
+            except Exception:
+                return False
+
+        def _foreground_or_focus_moved(self) -> bool:
+            """True when the foreground window or its focus owner is not what was classified."""
+            user32 = ctypes.windll.user32
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if hwnd != self._classified_hwnd:
+                return True
+            pid = wintypes.DWORD(0)
+            tid = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return self._focus_owner(user32, tid, hwnd, int(pid.value))[1] != (
+                self._classified_focus_pid
+            )
+
+        def _win32_answer(self) -> tuple[Optional[str], bool]:
+            """No UIA call: a JUCE plugin may be in this process, or the state keeps moving.
+
+            A reconnecting UIA client deadlocks a host whose plugin disconnects providers
+            (docs/research/UIA_DISCONNECT_DEADLOCK.md). ``EM_GETPASSWORDCHAR`` has no UIA
+            channel and answers for whichever window holds focus now: it sees a classic
+            masked edit, not a control that reports its password state only through UIA.
+            No token means no focus reset here.
+            """
+            if self._win32_detector is None:
+                self._win32_detector = _WindowsWin32Detector()
+            return None, self._win32_detector.check()
 
         def check(self) -> bool:
             return self.read_focus()[1]
@@ -835,8 +950,35 @@ if sys.platform == "win32":
             """
             if not self.available or not self._automation:
                 return None, False
-            if self._foreground_unreachable():
+            reachable = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+            if self._window_unreachable(reachable):
                 return None, False
+            # The verdict is for the window and focus owner that were current when it
+            # was taken, but GetFocusedElement answers for whatever has focus when it
+            # runs.  If either moved in between (an app being activated, or focus
+            # entering an embedded plugin of another process while the host stays in
+            # front; the scan takes milliseconds), classify again for the new state,
+            # at most _MAX_RECLASSIFY times.  A skipped read must never say "not a
+            # password" on no evidence, so a state still moving after that gets the
+            # Win32 answer, like an audio host does.  Best effort: a move in the few
+            # instructions left before the call still gets through.
+            for _ in range(_MAX_RECLASSIFY + 1):
+                if self._foreground_is_audio_host():
+                    return self._win32_answer()
+                # The window just classified may not be the one found reachable
+                # above: a hung app, or our own window, can take the foreground
+                # during the scan, and asking it would hold the probe's one
+                # thread for the whole UIA timeout while the next window's
+                # keystroke waits on it.  Same answer as when it was in front
+                # from the start.
+                if self._classified_hwnd != reachable:
+                    if self._window_unreachable(self._classified_hwnd):
+                        return None, False
+                    reachable = self._classified_hwnd
+                if not self._foreground_or_focus_moved():
+                    break
+            else:
+                return self._win32_answer()
 
             element = ctypes.c_void_p()
             try:

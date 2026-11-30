@@ -520,6 +520,366 @@ class TestUIASkipsWhatCannotAnswer:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
+class TestUIAStaysOutOfAudioHosts:
+    """With an audio plugin host in front the probe makes no UIA call at all."""
+
+    @staticmethod
+    def _setup(
+        monkeypatch,
+        *,
+        exe: str,
+        win32_says: bool = False,
+        hwnd: int = 0x1234,
+        juce: bool = False,
+    ):
+        state = types.SimpleNamespace(
+            hwnd=hwnd,
+            exe=exe,
+            exe_lookups=0,
+            focused_calls=0,
+            juce=juce,
+            scans=0,
+            now=100.0,
+            focus_hwnd=0,
+            exes={},
+            juce_pids=set(),
+            on_scan=None,
+        )
+        TestUIASkipsWhatCannotAnswer._foreground(monkeypatch, hung=False, pid=os.getpid() + 1)
+        monkeypatch.setattr(ctypes.windll.user32, "GetForegroundWindow", lambda: state.hwnd)
+
+        def thread_process_id(h, pid_ref):
+            pid_ref._obj.value = 4000 + h
+            return 1
+
+        monkeypatch.setattr(ctypes.windll.user32, "GetWindowThreadProcessId", thread_process_id)
+
+        def gui_thread_info(_tid, info_ref):
+            info_ref._obj.hwndFocus = state.focus_hwnd or state.hwnd
+            return 1
+
+        monkeypatch.setattr(
+            ctypes.windll.user32, "GetGUIThreadInfo", gui_thread_info, raising=False
+        )
+
+        def lookup(h):
+            state.exe_lookups += 1
+            return state.exes.get(h, state.exe)
+
+        monkeypatch.setattr(pd, "owning_exe_name", lookup)
+
+        def owns_juce(pid):
+            state.scans += 1
+            if state.on_scan is not None:
+                hook, state.on_scan = state.on_scan, None
+                hook()
+            return state.juce or pid in state.juce_pids
+
+        monkeypatch.setattr(pd, "process_owns_juce_window", owns_juce)
+        monkeypatch.setattr(pd, "_monotonic", lambda: state.now)
+
+        def vtable_func(_obj, index, *_sig):
+            if index == 8:  # GetFocusedElement
+
+                def get_focused(_self, element_ref):
+                    state.focused_calls += 1
+                    element_ref._obj.value = 1
+                    return 0
+
+                return get_focused
+            return lambda *_args: 1  # every other call fails; the token stays None
+
+        monkeypatch.setattr(pd, "_vtable_func", vtable_func)
+        det = TestUIASkipsWhatCannotAnswer._armed_detector()
+        det._win32_detector = types.SimpleNamespace(check=lambda: win32_says)
+        return det, state
+
+    def test_an_audio_host_is_never_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        assert det.read_focus() == (None, False)
+        assert det.focus_token() is None
+        assert state.focused_calls == 0
+
+    def test_the_password_answer_there_is_the_win32_one(self, monkeypatch):
+        det, _ = self._setup(monkeypatch, exe="ableton live 12 suite.exe", win32_says=True)
+        assert det.check() is True
+        det, _ = self._setup(monkeypatch, exe="ableton live 12 suite.exe", win32_says=False)
+        assert det.check() is False
+
+    def test_an_ordinary_app_is_still_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe", win32_says=True)
+        det.read_focus()
+        assert state.focused_calls == 1
+        assert det.check() is False  # the Win32 answer is not used here
+
+    def test_an_unlisted_exe_with_a_juce_window_is_never_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", juce=True, win32_says=True)
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+
+    def test_an_unlisted_exe_without_one_is_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", juce=False)
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_the_scan_is_not_repeated_within_the_rescan_interval(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        det.read_focus()
+        state.now += pd._JUCE_RESCAN_S - 0.1
+        det.read_focus()
+        assert state.scans == 1
+        state.now += 0.2
+        det.read_focus()
+        assert state.scans == 2
+
+    def test_a_plugin_loaded_later_is_noticed_at_the_next_rescan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        det.read_focus()
+        assert state.focused_calls == 1
+        state.juce = True
+        state.now += pd._JUCE_RESCAN_S + 0.1
+        det.read_focus()
+        assert state.focused_calls == 1  # not asked again
+
+    def test_a_plugin_that_goes_away_is_noticed_at_the_next_rescan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", juce=True)
+        det.read_focus()
+        assert state.focused_calls == 0
+        state.juce = False
+        state.now += pd._JUCE_RESCAN_S + 0.1
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_listed_exe_never_triggers_the_scan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        for _ in range(3):
+            state.now += 10
+            det.read_focus()
+        assert state.scans == 0
+
+    def test_a_foreign_plugin_in_the_tree_does_not_stop_the_host_being_asked(self, monkeypatch):
+        # Focus is the host's own window; the plugin process owns a JUCE window elsewhere.
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_focus_inside_a_foreign_plugin_is_not_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.juce_pids = {4000 + 0x9999}
+        state.focus_hwnd = 0x9999
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+
+    def test_moving_focus_out_of_the_plugin_is_asked_at_once(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 0
+        state.focus_hwnd = 0  # no clock advance: a new key re-classifies immediately
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_moving_focus_into_the_plugin_is_seen_at_once(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        det.read_focus()
+        assert state.focused_calls == 1
+        state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_moved_read_answers_with_the_win32_check_not_a_blind_false(self, monkeypatch):
+        # Host password field, then focus moves into a plugin's masked edit mid-scan.
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.juce_pids = {4000 + 0x9999}
+
+        def focus_moves_in():
+            state.focus_hwnd = 0x9999
+
+        state.on_scan = focus_moves_in
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+
+    def test_focus_leaving_a_foreign_process_mid_scan_still_gets_the_host_asked(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.focus_hwnd = 0x9999  # a foreign process with no JUCE window
+
+        def focus_moves_out():
+            state.focus_hwnd = 0
+
+        state.on_scan = focus_moves_out
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_state_that_keeps_moving_ends_in_the_win32_answer(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+
+        classified = []
+        real = det._foreground_is_audio_host
+
+        def counting():
+            classified.append(1)
+            verdict = real()
+            # Focus moves again right after every classification.
+            state.focus_hwnd = 0x9999 if state.focus_hwnd == 0 else 0
+            return verdict
+
+        monkeypatch.setattr(det, "_foreground_is_audio_host", counting)
+        assert det.read_focus() == (None, True)
+        assert state.focused_calls == 0
+        assert len(classified) == 3  # the first, plus at most two re-classifications
+
+    def test_the_steady_cases_ask_once_for_an_app_and_never_for_a_host(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        det.read_focus()
+        assert state.focused_calls == 1
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        det.read_focus()
+        assert state.focused_calls == 0
+
+    def test_focus_moving_into_a_plugin_during_the_scan_skips_that_read(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe", win32_says=True)
+        state.juce_pids = {4000 + 0x9999}
+
+        def focus_moves_in():
+            state.focus_hwnd = 0x9999
+
+        state.on_scan = focus_moves_in
+        assert det.read_focus() == (None, True)  # the Win32 answer, not a blind False
+        assert state.focused_calls == 0
+        assert det.read_focus() == (None, True)  # the next read takes the Win32 path
+        assert state.focused_calls == 0
+
+    def test_focus_that_does_not_move_is_asked_once_per_read(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.on_scan = lambda: None
+        det.read_focus()
+        assert state.focused_calls == 1
+        det.read_focus()
+        assert state.focused_calls == 2
+
+    def test_focus_moving_out_of_a_plugin_during_the_scan_skips_that_read(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.juce_pids = {4000 + 0x9999}
+        state.focus_hwnd = 0x9999
+
+        def focus_moves_out():
+            state.focus_hwnd = 0
+
+        state.on_scan = focus_moves_out
+        det.read_focus()
+        assert state.focused_calls == 0
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_focus_owner_that_is_a_listed_exe_counts(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="obs64.exe")
+        state.exes = {0x9999: "reaper.exe"}
+        state.focus_hwnd = 0x9999
+        det.read_focus()
+        assert state.focused_calls == 0
+
+    def test_the_exe_is_looked_up_once_per_foreground_window(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="reaper.exe")
+        for _ in range(5):
+            det.read_focus()
+        assert state.exe_lookups == 1
+        state.hwnd = 0x5678
+        det.read_focus()
+        assert state.exe_lookups == 2
+
+    @pytest.mark.parametrize("exe", ["ilbridge.exe", "fl (scaled).exe"])
+    def test_fl_studios_bridge_and_scaled_launcher_are_never_asked(self, monkeypatch, exe):
+        # A bridged plugin can own the foreground window through ilbridge.exe.
+        det, state = self._setup(monkeypatch, exe=exe)
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_a_host_that_comes_to_the_front_during_the_check_is_not_asked(self, monkeypatch):
+        # The verdict is for the window that was in front; the query would
+        # answer for the one in front when it runs.
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        real_lookup = pd.owning_exe_name
+
+        def lookup_while_the_host_activates(hwnd):
+            name = real_lookup(hwnd)
+            state.hwnd = 0x9999  # Ableton Live takes the foreground here
+            state.exes[0x9999] = "ableton live 12 suite.exe"
+            return name
+
+        monkeypatch.setattr(pd, "owning_exe_name", lookup_while_the_host_activates)
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+        # The next read classifies the new window in its own right.
+        state.exe = "ableton live 12 suite.exe"
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_an_ordinary_app_that_stays_in_front_is_asked_after_the_recheck(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        det.read_focus()
+        det.read_focus()
+        assert state.focused_calls == 2
+
+    # A window that takes the foreground during the scan is judged for
+    # reachability in its own right.  Regression: only the first window was
+    # checked, so the retry asked a hung app (or our own window) and held the
+    # probe's one thread for the UIA timeout while the next keystroke waited.
+
+    _TAKES_OVER = 0x2222
+
+    def _foreground_changes_during_the_scan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        state.on_scan = lambda: setattr(state, "hwnd", self._TAKES_OVER)
+        return det, state
+
+    def test_a_hung_window_that_takes_the_foreground_mid_scan_is_not_asked(self, monkeypatch):
+        det, state = self._foreground_changes_during_the_scan(monkeypatch)
+        monkeypatch.setattr(
+            ctypes.windll.user32, "IsHungAppWindow", lambda h: int(h == self._TAKES_OVER)
+        )
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_our_own_window_taking_the_foreground_mid_scan_is_not_asked(self, monkeypatch):
+        det, state = self._foreground_changes_during_the_scan(monkeypatch)
+        others = ctypes.windll.user32.GetWindowThreadProcessId
+
+        def thread_process_id(hwnd, pid_ref):
+            if hwnd == self._TAKES_OVER:
+                pid_ref._obj.value = os.getpid()
+                return 1
+            return others(hwnd, pid_ref)
+
+        monkeypatch.setattr(ctypes.windll.user32, "GetWindowThreadProcessId", thread_process_id)
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_a_responsive_window_that_takes_the_foreground_mid_scan_is_asked(self, monkeypatch):
+        det, state = self._foreground_changes_during_the_scan(monkeypatch)
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_window_that_hangs_on_the_second_move_is_not_asked_either(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        hung = 0x3333
+
+        def second_move():
+            state.hwnd = hung
+
+        def first_move():
+            state.hwnd = self._TAKES_OVER
+            state.on_scan = second_move
+
+        state.on_scan = first_move
+        monkeypatch.setattr(ctypes.windll.user32, "IsHungAppWindow", lambda h: int(h == hung))
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
 class TestUIAReadsOnlyTheBool:
     """IsPassword is a 16-bit VARIANT_BOOL; the rest of the union is junk."""
 

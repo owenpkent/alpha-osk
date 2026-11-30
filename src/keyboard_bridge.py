@@ -61,6 +61,7 @@ from .key_actions import (
 from .platform import CURRENT_PLATFORM, create_key_synthesizer
 from .platform.base import KeySynthesizerBase
 from .platform.focus_probe import FocusProbe, FocusReading
+from .platform.foreground_process import owning_exe_name
 from .platform.password_detect import (
     caret_position_token,
     detection_available,
@@ -308,46 +309,9 @@ _GAME_EXE_SUFFIXES = ("-win64-shipping.exe",)
 def _owning_exe_name(hwnd: int) -> Optional[str]:
     """Lowercased basename of ``hwnd``'s owning-process exe, or None.
 
-    None on non-Windows or any failure (fail-safe). Same Win32 path
-    ``_window_needs_compat_mode`` uses for its exe lookup.
+    Kept as a name here because tests patch ``src.keyboard_bridge._owning_exe_name``.
     """
-    import sys
-
-    if sys.platform != "win32" or not hwnd:
-        return None
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
-            return None
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        handle = kernel32.OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION,
-            False,
-            pid.value,
-        )
-        if not handle:
-            return None
-        try:
-            exe_buf = ctypes.create_unicode_buffer(512)
-            size = wintypes.DWORD(512)
-            if kernel32.QueryFullProcessImageNameW(
-                handle,
-                0,
-                exe_buf,
-                ctypes.byref(size),
-            ):
-                return Path(exe_buf.value).name.lower()
-        finally:
-            kernel32.CloseHandle(handle)
-    except (OSError, AttributeError):
-        pass
-    return None
+    return owning_exe_name(hwnd)
 
 
 # The ctypes types behind ``_window_is_borderless_fullscreen``, built once
