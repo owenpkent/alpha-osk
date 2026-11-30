@@ -339,8 +339,10 @@ def _probe_keyboard_layout() -> Optional[str]:
     Only sources that name the active layout count.  Tried in order:
     ``XKB_DEFAULT_LAYOUT``; GNOME's ``gsettings`` most-recently-used source
     (the first entry is the one in use) or, with no history, a ``sources``
-    list of exactly one; on X11 only, ``setxkbmap -query`` (under Wayland it
-    describes XWayland's own keymap, which can say ``us`` while the compositor
+    list of exactly one, except that several sources with ``per-window`` on
+    (or unreadable) are unknown, since each window keeps its own; on X11
+    only, ``setxkbmap -query`` (under Wayland it describes XWayland's own
+    keymap, which can say ``us`` while the compositor
     uses another layout).  ``localectl`` is deliberately absent: it reports
     the system default, not what the user switched to.  A list of several
     layouts with no way to tell which is active is unknown.  A variant stays
@@ -365,10 +367,21 @@ def _probe_keyboard_layout() -> Optional[str]:
         ]
 
     def _from_gnome() -> Optional[str]:
+        configured = _gsettings("sources")
+        if len(configured) > 1:
+            # With per-window sources GNOME restores a window's own layout on
+            # focus without touching mru-sources (gnome-shell 50.0
+            # status/keyboard.js), so the list can start with us while the
+            # focused window types AZERTY, where Ctrl+Z is Ctrl+W.  Nothing
+            # public says which source that window has.
+            per_window = _read(
+                ["gsettings", "get", "org.gnome.desktop.input-sources", "per-window"]
+            )
+            if per_window.strip() != "false":
+                return None
         recent = _gsettings("mru-sources")
         if recent:
             return recent[0]
-        configured = _gsettings("sources")
         return configured[0] if len(configured) == 1 else None
 
     if os.environ.get("WAYLAND_DISPLAY"):
@@ -1166,18 +1179,18 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         *modifiers, action_key = keys
         self.send_key(action_key, modifiers=modifiers if modifiers else None)
 
-    def _collapse_selection(self, tool: str) -> bool:
-        """Drop a half-made Shift+Left selection without deleting anything.
+    def _collapse_selection(self) -> bool:
+        """Drop a half-made Shift+Left selection (ydotool 1.x) without deleting anything.
 
         The selection runs leftwards from the caret, so Right collapses it to
         its right end: the caret's old place.  Shift must be up first, or the
         arrow would extend it; a Shift we hold is lifted around the tap and
         put back.  True if the tap went out.
+
+        Only call it when a selection certainly exists: with none, Right
+        moves the caret one character instead, and a retried Save then
+        replaced the wrong span (``helo!`` became ``hHello``).
         """
-        if tool == "xdotool":
-            return self._succeeded(_run(["xdotool", "key", "--clearmodifiers", "Right"]))
-        if tool == "named":
-            return self._succeeded(_run(["ydotool", "key", "right"]))
         right = _YDOTOOL_KEYCODES["Right"]
         shift = _YDOTOOL_KEYCODES["shift"]
         events = [f"{right}:1", f"{right}:0"]
@@ -1194,8 +1207,10 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         instead of selecting, and the replacement landed beside the old
         text).  A group that times out, will not start or exits non-zero
         gets a lone Shift-up so the target is not left with Shift down, and
-        ends the selection; what was selected so far is collapsed again so
-        the user's next key does not overwrite it.
+        ends the selection.  What earlier groups selected is collapsed again
+        so the user's next key does not overwrite it; a killed first group
+        is not, because it may have selected nothing (see
+        ``_collapse_selection``).
         """
         if self._held_back():
             return False
@@ -1219,11 +1234,15 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                     shift_up = self._succeeded(_run(["ydotool", "key", f"{shift}:0"]))
                     if not shift_up:
                         self._owed().add("shift")
-                # A group that exited non-zero never ran; one that was killed
-                # may have selected some of its taps.
-                restored = shift_up
-                if shift_up and (selected_any or result is None):
-                    restored = self._collapse_selection("raw")
+                # A group that exited non-zero never ran.  After a whole
+                # group, a selection certainly exists and Right puts it back.
+                # A first group that was killed may have sent none of its
+                # Lefts, so a Right could move the caret instead: leave it
+                # and report the outcome unknown so the user checks the text.
+                if selected_any:
+                    restored = shift_up and self._collapse_selection()
+                else:
+                    restored = shift_up and result is not None
                 self._mark_undelivered(nothing_sent=restored)
                 return False
             selected_any = True
@@ -1266,9 +1285,10 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             sel = _run(["xdotool", "key", "--clearmodifiers", *chords])
             selected = self._succeeded(sel)
             if not selected:
-                # The bridge must not learn a word that never appeared.
-                restored = sel is not None or self._collapse_selection("xdotool")
-                self._mark_undelivered(nothing_sent=restored)
+                # The bridge must not learn a word that never appeared.  A
+                # killed call may have selected none of its chords, so it is
+                # not collapsed (see _collapse_selection) and stays unknown.
+                self._mark_undelivered(nothing_sent=sel is not None)
         elif self._ydotool_mode() == "raw":
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
             selected = self._select_raw(backspace_count)
@@ -1282,8 +1302,8 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             if not selected:
                 # A kill mid-chord can leave Shift down; a bare tap puts it up.
                 _run(["ydotool", "key", "shift"])
-                restored = sel is not None or self._collapse_selection("named")
-                self._mark_undelivered(nothing_sent=restored)
+                # Not collapsed, for the reason the xdotool branch gives.
+                self._mark_undelivered(nothing_sent=sel is not None)
         if not selected:
             # Typing now would insert beside the old text instead of over it.
             _logger.error("Selecting the text to replace failed; replacement not typed")

@@ -160,6 +160,55 @@ class TestTheProbe:
         synth.send_key("z", modifiers=["ctrl"])
         assert len(_ydotool_calls(run)) == 1
 
+    # GNOME restores a per-window source on focus without writing mru-sources,
+    # so a window left on AZERTY can sit behind a history that starts with us
+    # (the reviewer's Ctrl+Z that arrived as Ctrl+W and closed a tab).
+    _TWO = "[('xkb', 'us'), ('xkb', 'fr')]\n"
+    _US_FIRST = "[('xkb', 'us'), ('xkb', 'fr')]\n"
+
+    def test_per_window_sources_are_unknown_whatever_the_history_says(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {
+                "gsettings:sources": self._TWO,
+                "gsettings:mru-sources": self._US_FIRST,
+                "gsettings:per-window": "true\n",
+            },
+            env={"WAYLAND_DISPLAY": "wayland-0"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_an_unreadable_per_window_setting_counts_as_on(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {"gsettings:sources": self._TWO, "gsettings:mru-sources": self._US_FIRST},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_one_global_source_list_still_trusts_the_history(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {
+                "gsettings:sources": self._TWO,
+                "gsettings:mru-sources": self._US_FIRST,
+                "gsettings:per-window": "false\n",
+            },
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 1
+
+    def test_per_window_with_one_source_is_that_source(self, monkeypatch):
+        # This is a stock Ubuntu desktop with one layout: per-window is on there.
+        synth, run = _synth(
+            monkeypatch,
+            {"gsettings:sources": "[('xkb', 'us')]\n", "gsettings:per-window": "true\n"},
+            env={"WAYLAND_DISPLAY": "wayland-0"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 1
+
     def test_gsettings_variant_is_not_us(self, monkeypatch):
         synth, run = _synth(monkeypatch, {"gsettings:mru-sources": "[('xkb', 'us+intl')]\n"})
         synth.send_key("z", modifiers=["ctrl"])
@@ -316,10 +365,14 @@ class TestAFailedSelectionIsPutBack:
         assert not [c for c in run.calls if f"{CODES['Right']}:1" in c]
         assert synth.take_nothing_delivered() is True
 
-    def test_a_killed_first_group_may_have_selected_so_it_collapses(self, monkeypatch):
+    def test_a_killed_first_group_is_not_collapsed_and_stays_unknown(self, monkeypatch):
+        # It may have sent no Left, and a Right with no selection moves the caret.
         synth, run = _raw(monkeypatch, script=[None])
         self._replace(synth, 5)
-        assert f"{CODES['Right']}:1" in run.calls[-1]
+        assert run.calls[-1] == ["ydotool", "key", f"{CODES['shift']}:0"]
+        assert not [c for c in run.calls if f"{CODES['Right']}:1" in c]
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is False
 
     def test_a_held_shift_is_lifted_around_the_collapse(self, monkeypatch):
         synth, run = _raw(monkeypatch, script=[0, 1], held=["shift"])
@@ -337,18 +390,20 @@ class TestAFailedSelectionIsPutBack:
         assert synth.take_undelivered() is True
         assert synth.take_nothing_delivered() is False
 
-    def test_xdotool_collapses_with_a_bare_right(self, monkeypatch):
+    def test_a_killed_xdotool_selection_is_not_collapsed(self, monkeypatch):
         synth, run = _raw(monkeypatch, script=[None])
         synth._tool = "xdotool"
         self._replace(synth, 5)
-        assert run.calls[-1] == ["xdotool", "key", "--clearmodifiers", "Right"]
-        assert synth.take_nothing_delivered() is True
+        assert len(run.calls) == 1
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is False
 
-    def test_old_ydotool_collapses_with_the_named_key(self, monkeypatch):
+    def test_a_killed_old_ydotool_selection_only_lifts_shift(self, monkeypatch):
         synth, run = _raw(monkeypatch, script=[None])
         synth._ydotool_flavour = "named"
         self._replace(synth, 5)
-        assert run.calls[-1] == ["ydotool", "key", "right"]
+        assert run.calls[-1] == ["ydotool", "key", "shift"]
+        assert synth.take_nothing_delivered() is False
 
     def test_a_failed_type_is_not_nothing_delivered(self, monkeypatch):
         synth, run = _raw(monkeypatch, script=[0, 1])  # selection fine, type fails

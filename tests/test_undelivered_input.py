@@ -699,3 +699,113 @@ class TestOnlyADeliveredKeystrokeIsCounted:
             fake.withhold = False
             bridge.pressKey("h")
             assert counted.call_count == 1
+
+
+class _YdotoolEditor:
+    """Fake ``_run`` that plays ydotool 1.x argv into a text field with a caret.
+
+    It models only what an edit save sends: Shift (42), Left (105) and
+    Right (106) as raw events, and ``type``.  With ``kill_after_shift_down``
+    the next ``key`` call stops right after its Shift-down and reports a
+    timeout (``None``), the way a wedged daemon would.
+    """
+
+    SHIFT, LEFT, RIGHT = "42", "105", "106"
+
+    def __init__(self, text: str = "", caret: int = 0) -> None:
+        self.text = text
+        self.caret = caret
+        self.anchor: "int | None" = None
+        self.shift = False
+        self.kill_after_shift_down = False
+        self.keys: list = []
+
+    def _arrow(self, step: int) -> None:
+        if self.shift:
+            if self.anchor is None:
+                self.anchor = self.caret
+            self.caret = max(0, min(len(self.text), self.caret + step))
+        elif self.anchor is not None:
+            ends = (self.anchor, self.caret)
+            self.caret = max(ends) if step > 0 else min(ends)
+            self.anchor = None
+        else:
+            self.caret = max(0, min(len(self.text), self.caret + step))
+
+    def __call__(self, cmd, **kw):
+        import subprocess
+
+        if cmd[0] != "ydotool":
+            return None
+        if cmd[1] == "type":
+            typed = cmd[-1]
+            start, end = self.caret, self.caret
+            if self.anchor is not None:
+                start, end = sorted((self.anchor, self.caret))
+                self.anchor = None
+            self.text = self.text[:start] + typed + self.text[end:]
+            self.caret = start + len(typed)
+        elif cmd[1] == "key":
+            self.keys.append(cmd[2:])
+            for event in cmd[2:]:
+                code, _, state = event.partition(":")
+                if code == self.SHIFT:
+                    self.shift = state == "1"
+                    if self.shift and self.kill_after_shift_down:
+                        self.kill_after_shift_down = False
+                        return None
+                elif state == "1" and code in (self.LEFT, self.RIGHT):
+                    self._arrow(-1 if code == self.LEFT else 1)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+
+class TestATimedOutSelectionLeavesTheCaretAlone:
+    """Regression: a Save whose selection timed out right after Shift-down.
+
+    No Left had landed, so there was no selection for the cleanup Right to
+    collapse: it moved the caret over the ``!`` of ``helo!`` and the save
+    still reported "withheld", so the popup offered Save again, and that
+    Save replaced ``elo!`` and left ``hHello``.
+    """
+
+    @pytest.fixture
+    def linux_rig(self, tmp_path: Path, qapp, monkeypatch):
+        from src.platform import linux as linux_mod
+
+        editor = _YdotoolEditor(text="!", caret=0)
+        monkeypatch.setattr(linux_mod, "_run", editor)
+        monkeypatch.setattr(linux_mod, "_probe_keyboard_layout", lambda: "us")
+        monkeypatch.setattr(
+            linux_mod.LinuxKeySynthesizer, "_detect_tool", staticmethod(lambda: "ydotool")
+        )
+        synth = linux_mod.LinuxKeySynthesizer()
+        synth._ydotool_flavour = "raw"
+        with patch("src.keyboard_bridge.create_key_synthesizer", return_value=synth):
+            bridge = KeyboardBridge()
+        snippets_file = tmp_path / "snippets.json"
+        snippets_file.write_text(json.dumps({"snippets": []}), encoding="utf-8")
+        bridge._snippets = SnippetStore(snippets_file)
+        bridge._snippets.load()
+        bridge._predictor._ngram.tokens = TokenPredictor()
+        try:
+            yield bridge, editor
+        finally:
+            bridge.shutdown()
+
+    def test_the_text_and_caret_survive_and_the_outcome_is_unknown(self, linux_rig):
+        bridge, editor = linux_rig
+        _type(bridge, "helo")
+        assert (editor.text, editor.caret) == ("helo!", 4)
+        editor.kill_after_shift_down = True
+        # "unknown" closes the popup with "Check the text"; "withheld" would
+        # offer a second Save over a caret that had moved.
+        assert bridge.editPrediction("helo", "Hello") == "unknown"
+        assert (editor.text, editor.caret, editor.anchor) == ("helo!", 4, None)
+        assert not [k for k in editor.keys if f"{editor.RIGHT}:1" in k]
+        assert editor.shift is False
+
+    def test_a_save_that_selects_still_replaces_only_the_word(self, linux_rig):
+        bridge, editor = linux_rig
+        _type(bridge, "helo")
+        assert bridge.editPrediction("helo", "Hello") == "ok"
+        assert editor.text == "Hello !"
