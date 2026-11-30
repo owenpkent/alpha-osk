@@ -823,6 +823,61 @@ class TestUIAStaysOutOfAudioHosts:
         det.read_focus()
         assert state.focused_calls == 2
 
+    # A window that takes the foreground during the scan is judged for
+    # reachability in its own right.  Regression: only the first window was
+    # checked, so the retry asked a hung app (or our own window) and held the
+    # probe's one thread for the UIA timeout while the next keystroke waited.
+
+    _TAKES_OVER = 0x2222
+
+    def _foreground_changes_during_the_scan(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        state.on_scan = lambda: setattr(state, "hwnd", self._TAKES_OVER)
+        return det, state
+
+    def test_a_hung_window_that_takes_the_foreground_mid_scan_is_not_asked(self, monkeypatch):
+        det, state = self._foreground_changes_during_the_scan(monkeypatch)
+        monkeypatch.setattr(
+            ctypes.windll.user32, "IsHungAppWindow", lambda h: int(h == self._TAKES_OVER)
+        )
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_our_own_window_taking_the_foreground_mid_scan_is_not_asked(self, monkeypatch):
+        det, state = self._foreground_changes_during_the_scan(monkeypatch)
+        others = ctypes.windll.user32.GetWindowThreadProcessId
+
+        def thread_process_id(hwnd, pid_ref):
+            if hwnd == self._TAKES_OVER:
+                pid_ref._obj.value = os.getpid()
+                return 1
+            return others(hwnd, pid_ref)
+
+        monkeypatch.setattr(ctypes.windll.user32, "GetWindowThreadProcessId", thread_process_id)
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
+    def test_a_responsive_window_that_takes_the_foreground_mid_scan_is_asked(self, monkeypatch):
+        det, state = self._foreground_changes_during_the_scan(monkeypatch)
+        det.read_focus()
+        assert state.focused_calls == 1
+
+    def test_a_window_that_hangs_on_the_second_move_is_not_asked_either(self, monkeypatch):
+        det, state = self._setup(monkeypatch, exe="notepad.exe")
+        hung = 0x3333
+
+        def second_move():
+            state.hwnd = hung
+
+        def first_move():
+            state.hwnd = self._TAKES_OVER
+            state.on_scan = second_move
+
+        state.on_scan = first_move
+        monkeypatch.setattr(ctypes.windll.user32, "IsHungAppWindow", lambda h: int(h == hung))
+        assert det.read_focus() == (None, False)
+        assert state.focused_calls == 0
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows UI Automation")
 class TestUIAReadsOnlyTheBool:

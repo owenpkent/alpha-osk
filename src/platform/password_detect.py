@@ -803,18 +803,17 @@ if sys.platform == "win32":
             return True
 
         @staticmethod
-        def _foreground_unreachable() -> bool:
-            """True when asking UIA about the focus would only cost time.
+        def _window_unreachable(hwnd: int) -> bool:
+            """True when asking UIA about focus in *hwnd* would only cost time.
 
             A hung app cannot answer within the timeout anyway, and a UIA
             client asking its own UI thread about its own windows is the
             documented way to deadlock; our own fields are edit sessions,
             not OS text boxes.
             """
-            user32 = ctypes.windll.user32
-            hwnd = user32.GetForegroundWindow()
             if not hwnd:
                 return False
+            user32 = ctypes.windll.user32
             if user32.IsHungAppWindow(hwnd):
                 return True
             pid = wintypes.DWORD(0)
@@ -951,7 +950,8 @@ if sys.platform == "win32":
             """
             if not self.available or not self._automation:
                 return None, False
-            if self._foreground_unreachable():
+            reachable = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+            if self._window_unreachable(reachable):
                 return None, False
             # The verdict is for the window and focus owner that were current when it
             # was taken, but GetFocusedElement answers for whatever has focus when it
@@ -965,6 +965,16 @@ if sys.platform == "win32":
             for _ in range(_MAX_RECLASSIFY + 1):
                 if self._foreground_is_audio_host():
                     return self._win32_answer()
+                # The window just classified may not be the one found reachable
+                # above: a hung app, or our own window, can take the foreground
+                # during the scan, and asking it would hold the probe's one
+                # thread for the whole UIA timeout while the next window's
+                # keystroke waits on it.  Same answer as when it was in front
+                # from the start.
+                if self._classified_hwnd != reachable:
+                    if self._window_unreachable(self._classified_hwnd):
+                        return None, False
+                    reachable = self._classified_hwnd
                 if not self._foreground_or_focus_moved():
                     break
             else:
