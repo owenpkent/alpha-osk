@@ -910,6 +910,16 @@ class KeyboardBridge(QObject):
         # else, so it describes the completion a Backspace is undoing right
         # now and nothing older.  See `_rehydrate_current_word_from_context`.
         self._undoable: Optional[Tuple[str, int]] = None
+        # The synthesizer reported input it did not deliver, so the buffers
+        # describe text that is not on screen.  Settled (the context is
+        # dropped) by the zero timer below as soon as the slot that sent it
+        # returns, and at the top of every keystroke path in case the next
+        # one is called before the event loop turns.  See `_note_delivery`.
+        self._undelivered_input = False
+        self._undelivered_timer = QTimer(self)
+        self._undelivered_timer.setSingleShot(True)
+        self._undelivered_timer.setInterval(0)
+        self._undelivered_timer.timeout.connect(self._settle_undelivered_input)
         # True iff Caps Lock was active for at least one character in the
         # currently-being-typed word.  Distinguishes "user shouted via
         # caps lock" from "user deliberately right-clicked / shifted each
@@ -1384,16 +1394,47 @@ class KeyboardBridge(QObject):
             self._synth.send_key(key_name, modifiers=mods, hold_seconds=hold_seconds)
         else:
             self._synth.send_key(key_name, modifiers=mods)
+        self._note_delivery()
 
     def _send_text(self, text: str) -> None:
         """Send a string of text via the platform synthesizer."""
         self._note_own_keystroke()
         self._synth.send_text(text)
+        self._note_delivery()
 
     def _replace_text(self, backspaces: int, text: str) -> None:
         """Select the last *backspaces* characters and overwrite with *text*."""
         self._note_own_keystroke()
         self._synth.replace_text(backspaces, text)
+        self._note_delivery()
+
+    def _note_delivery(self) -> None:
+        """Remember a send the synthesizer says did not go out.
+
+        The callers update `_current_word` and `_context_buffer` around the
+        send, as if it arrived, and they have no return value to tell them
+        otherwise.  Rather than thread one through every keystroke path,
+        the context is dropped once the path has finished
+        (`_settle_undelivered_input`): what is on screen is no longer what
+        the buffers say, which is the same position as after an edit we did
+        not see.  Regression: ydotool withheld an `h` behind a stuck
+        modifier, the `i` after it arrived, and the `history` pill typed
+        `story` after the lone `i`.
+        """
+        # `is True`: a test's bare mock synthesizer answers with a Mock.
+        if self._synth.take_undelivered() is True:
+            self._undelivered_input = True
+            self._undelivered_timer.start()
+
+    def _settle_undelivered_input(self) -> bool:
+        """Drop the typing context if a send was not delivered; True if it was dropped."""
+        if not self._undelivered_input:
+            return False
+        self._undelivered_input = False
+        self._undelivered_timer.stop()
+        _logger.warning("Input was not delivered; typing context dropped")
+        self._reset_after_unseen_edit()
+        return True
 
     # ------------------------------------------------------------------
     #  Study capture
@@ -1622,6 +1663,7 @@ class KeyboardBridge(QObject):
         # programmed text action) is not the completion being undone.  A word
         # pill sets the marker again after this.
         self._undoable = None
+        self._settle_undelivered_input()
         self._release_sticky_modifiers()
         deferred_space, owes_capital = self._take_deferred_space(prose)
         self._consume_auto_cap()
@@ -1996,6 +2038,7 @@ class KeyboardBridge(QObject):
         # Any character touches the text, so the completion just made is no
         # longer the one being undone.  A sentence mark below sets it again.
         self._undoable = None
+        self._settle_undelivered_input()
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
@@ -2343,6 +2386,7 @@ class KeyboardBridge(QObject):
             self.editSpecialPressed.emit(key_name.lower())
             return
 
+        self._settle_undelivered_input()
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
@@ -3040,6 +3084,13 @@ class KeyboardBridge(QObject):
         # just landed on a password field, flip privacy mode before this
         # selection persists anything to analytics or the model.
         self._check_password_field_sync()
+        # A pill offered for input that never reached the screen: a word is
+        # typed whole (the reset leaves no prefix to continue), but a token
+        # pill has lost the run it continues and its display mapping, and
+        # the word path below must not type or learn it.
+        was_token_pill = word in self._token_pill_words and word in self._predictions
+        if self._settle_undelivered_input() and was_token_pill:
+            return
         # Structured-token pills take a different insert path entirely:
         # what they display is not what they type, and the prefix they
         # continue is `_raw_token`, which the word path below never looks
@@ -6931,6 +6982,7 @@ class KeyboardBridge(QObject):
         # Close the same 200 ms race _press_char guards against, mirroring
         # pressPrediction.
         self._check_password_field_sync()
+        self._settle_undelivered_input()
         # A structured token is not a word, and this path is word-shaped
         # throughout: it replaces `len(_current_word)` characters, which
         # is only part of the typed run (leaving "555-555-123-9999" on

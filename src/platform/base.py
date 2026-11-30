@@ -229,6 +229,17 @@ class KeySynthesizerBase(ABC):
         key (and no shift wrap) held at the OS.  The default is a no-op.
         """
 
+    def take_undelivered(self) -> bool:
+        """True, once, if input sent since the last call may not have arrived.
+
+        The send methods return nothing, so a backend that can tell its
+        input was withheld or its call failed reports it here, and the
+        bridge drops the typing context it recorded for text that is not
+        on screen.  The default is False: a backend that cannot tell
+        (Windows ``SendInput``, xdotool) is trusted, as before.
+        """
+        return False
+
     def replace_text(self, backspace_count: int, text: str) -> None:
         """
         Atomically erase *backspace_count* characters then type *text*.
