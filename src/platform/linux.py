@@ -143,6 +143,10 @@ _PER_EVENT_RAW_S = 0.02
 # The probe runs on the UI thread, so retrying on every key would stall each
 # one by the full timeout while the binary is wedged.
 _PROBE_RETRY_S = 30.0
+# How long a layout answer is trusted.  The user can switch layouts, and a
+# probe is up to four subprocess calls, so it is asked again only when a
+# character chord (rare) is about to go out and the answer is this old.
+_LAYOUT_TTL_S = 5.0
 _PROBE_MARKER = "<keycode>:<pressed>"
 # 0.1.x's own marker: the sentence its ``key`` usage ends with (v0.1.8
 # Tools/Key/Key.cpp ShowHelp: "Each key sequence can be any number of modifiers
@@ -330,13 +334,19 @@ def _first_layout(text: str) -> Optional[str]:
 
 
 def _probe_keyboard_layout() -> Optional[str]:
-    """The active keyboard layout's first name (``"us"``, ``"fr"``), or None if unknown.
+    """The ACTIVE keyboard layout (``"us"``, ``"fr"``), or None if it cannot be told.
 
-    Tried in order: ``XKB_DEFAULT_LAYOUT``, ``setxkbmap -query`` (X11 and
-    XWayland), ``localectl status`` ("X11 Layout:"), then GNOME's
-    ``gsettings`` input sources.  Every command is bounded by ``_run``.
-    A variant stays attached to the name (``us(intl)``, or ``us+intl`` from
-    gsettings), so dvorak, colemak and the like never equal plain ``us``.
+    Only sources that name the active layout count.  Tried in order:
+    ``XKB_DEFAULT_LAYOUT``; GNOME's ``gsettings`` most-recently-used source
+    (the first entry is the one in use) or, with no history, a ``sources``
+    list of exactly one; on X11 only, ``setxkbmap -query`` (under Wayland it
+    describes XWayland's own keymap, which can say ``us`` while the compositor
+    uses another layout).  ``localectl`` is deliberately absent: it reports
+    the system default, not what the user switched to.  A list of several
+    layouts with no way to tell which is active is unknown.  A variant stays
+    attached to the name (``us(intl)``, or ``us+intl`` from gsettings), so
+    dvorak, colemak and the like never equal plain ``us``.  Every command is
+    bounded by ``_run``.
     """
     env = os.environ.get("XKB_DEFAULT_LAYOUT", "")
     if env.strip():
@@ -348,28 +358,38 @@ def _probe_keyboard_layout() -> Optional[str]:
         result = _run(cmd, capture=True)
         return (result.stdout or "") if result and result.returncode == 0 else ""
 
-    def _from_lines(text: str, layout_key: str, variant_key: str) -> Optional[str]:
-        layout: Optional[str] = None
-        variant = ""
-        for line in text.splitlines():
-            name, _, value = line.partition(":")
-            if name.strip().lower() == layout_key:
-                layout = _first_layout(value)
-            elif name.strip().lower() == variant_key:
-                variant = value.split(",")[0].strip()
-        return f"{layout}({variant})" if layout and variant else layout
+    def _gsettings(key: str) -> List[str]:
+        out = _read(["gsettings", "get", "org.gnome.desktop.input-sources", key])
+        return [
+            m.group(1).strip().lower() for m in re.finditer(r"\(\s*'xkb'\s*,\s*'([^']+)'\s*\)", out)
+        ]
 
-    found = _from_lines(_read(["setxkbmap", "-query"]), "layout", "variant")
-    if found:
-        return found
-    found = _from_lines(_read(["localectl", "status"]), "x11 layout", "x11 variant")
-    if found:
-        return found
-    out = _read(["gsettings", "get", "org.gnome.desktop.input-sources", "sources"])
-    match = re.search(r"\(\s*'xkb'\s*,\s*'([^']+)'\s*\)", out)
-    if match:
-        return match.group(1).strip().lower()
-    return None
+    def _from_gnome() -> Optional[str]:
+        recent = _gsettings("mru-sources")
+        if recent:
+            return recent[0]
+        configured = _gsettings("sources")
+        return configured[0] if len(configured) == 1 else None
+
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return _from_gnome()
+
+    text = _read(["setxkbmap", "-query"])
+    layout_list: Optional[str] = None
+    variant_list = ""
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "layout":
+            layout_list = value.strip()
+        elif name.strip().lower() == "variant":
+            variant_list = value.strip()
+    if layout_list:
+        if "," in layout_list:
+            return _from_gnome()
+        layout = _first_layout(layout_list)
+        variant = variant_list.split(",")[0].strip()
+        return f"{layout}({variant})" if layout and variant else layout
+    return _from_gnome()
 
 
 def _now() -> float:
@@ -414,6 +434,7 @@ def _run(
     *,
     timeout: Optional[float] = None,
     capture: bool = False,
+    quiet: bool = False,
 ) -> Optional["subprocess.CompletedProcess[str]"]:
     """Run a key-synthesis command synchronously.
 
@@ -435,6 +456,10 @@ def _run(
     ``_describe`` and ``_error_name``). ``alpha-osk.log`` is the file
     users attach to bug reports, and no record at INFO or above may carry
     typed content; the full command is what ``_log_send`` puts at DEBUG.
+
+    *quiet* logs those failures at DEBUG: a retry of something already
+    reported (an owed key-up) would otherwise repeat the same lines on
+    every keystroke.
     """
     limit = _SUBPROCESS_TIMEOUT_S if timeout is None else timeout
     sink = subprocess.PIPE if capture else subprocess.DEVNULL
@@ -449,15 +474,21 @@ def _run(
             errors="replace" if capture else None,
         )
     except subprocess.TimeoutExpired:
-        _logger.error("%s timed out after %.1fs", _describe(cmd), limit)
+        (_logger.debug if quiet else _logger.error)(
+            "%s timed out after %.1fs", _describe(cmd), limit
+        )
         return None
     except Exception as exc:
-        _logger.error("%s failed: %s", _describe(cmd), _error_name(exc))
+        (_logger.debug if quiet else _logger.error)(
+            "%s failed: %s", _describe(cmd), _error_name(exc)
+        )
         return None
     if result.returncode != 0 and not capture:
         # An incomplete insert is otherwise silent: the contract has no
         # return value, so the log is the only trace of it.
-        _logger.warning("%s exited with status %d", _describe(cmd), result.returncode)
+        (_logger.debug if quiet else _logger.warning)(
+            "%s exited with status %d", _describe(cmd), result.returncode
+        )
     return result
 
 
@@ -486,8 +517,16 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
     # Set when ydotool input was withheld or its call failed; see
     # ``take_undelivered``.
     _undelivered: bool = False
-    # Whether the active layout is exactly US, asked once (``_layout_is_us``).
+    # True while every undelivered report since the last ``take_undelivered``
+    # is one where nothing reached the target; see ``take_nothing_delivered``.
+    _nothing_sent: bool = False
+    # Whether the active layout is exactly US, and when that was asked
+    # (``_layout_is_us``); the answer ages out after ``_LAYOUT_TTL_S``.
     _us_layout: Optional[bool] = None
+    _us_layout_at: float = 0.0
+    # Set once the owed-key-up state has been reported at WARNING, so the
+    # keystrokes withheld behind it log at DEBUG until it is paid.
+    _withheld_logged: bool = False
     _chord_refusal_logged: bool = False
 
     def __init__(self) -> None:
@@ -576,11 +615,15 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
 
         ydotool sends keycodes, which are positions on a US keyboard, so a
         character chord is only the shortcut the user meant on a US layout.
-        Unknown counts as not US.  A failed probe is cached too: it costs up
-        to four subprocess calls and must never run per keystroke.
+        Unknown counts as not US.  The user can switch layouts, so the answer
+        is asked again once it is ``_LAYOUT_TTL_S`` old; a probe is several
+        subprocess calls and must never run per keystroke, and only a
+        character chord or a held-Shift capital asks.
         """
-        if self._us_layout is None:
+        now = _now()
+        if self._us_layout is None or now - self._us_layout_at >= _LAYOUT_TTL_S:
             self._us_layout = _probe_keyboard_layout() == "us"
+            self._us_layout_at = now
         return self._us_layout
 
     # ------------------------------------------------------------------ #
@@ -642,13 +685,43 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         """
         owed = self._owed()
         if not owed:
+            self._note_paid()
             return True
         argv = ["ydotool", "key", *[f"{_YDOTOOL_KEYCODES[n]}:0" for n in sorted(owed)]]
-        if self._succeeded(_run(argv)):
+        if self._succeeded(_run(argv, quiet=self._withheld_logged)):
             owed.clear()
+            self._note_paid()
             return True
-        _logger.warning("A modifier key-up is still owed to ydotool")
+        self._note_withheld("A modifier key-up is still owed to ydotool")
         return False
+
+    def _note_withheld(self, message: str) -> None:
+        """Report that input is withheld: WARNING once, DEBUG for every repeat.
+
+        Every keystroke while a key-up stays owed used to log four or five
+        lines.  The transition is what a bug report needs.
+        """
+        if self._withheld_logged:
+            _logger.debug(message)
+        else:
+            self._withheld_logged = True
+            _logger.warning(message)
+
+    def _note_paid(self) -> None:
+        if self._withheld_logged:
+            self._withheld_logged = False
+            _logger.info("The owed modifier key-up was paid; input resumes")
+
+    def _mark_undelivered(self, *, nothing_sent: bool) -> None:
+        """Record that input may not have arrived.
+
+        *nothing_sent* is True when the target is certainly untouched
+        (withheld, no key code, a selection that never started or was put
+        back); one call that might have landed makes the whole report
+        uncertain.
+        """
+        self._nothing_sent = nothing_sent and (self._nothing_sent or not self._undelivered)
+        self._undelivered = True
 
     def _repay(self, names: Set[str]) -> Set[str]:
         """Release *names*; the ones still down afterwards."""
@@ -659,8 +732,8 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         """Pay any debt; True (and a warning) if input must be dropped for now."""
         if self._pay_debts():
             return False
-        _logger.warning("Input dropped: a modifier may still be down at the device")
-        self._undelivered = True
+        self._note_withheld("Input dropped: a modifier may still be down at the device")
+        self._mark_undelivered(nothing_sent=True)
         return True
 
     def take_undelivered(self) -> bool:
@@ -671,10 +744,22 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         out.  The send methods return nothing, so this is how the bridge
         learns that the text it just recorded is not on screen; without it
         a withheld ``h`` stayed in the typed prefix and the next pill typed
-        only the rest of its word.  xdotool calls are not tracked.
+        only the rest of its word.  xdotool is tracked only for the
+        selection ``replace_text`` makes; its other calls are trusted.
         """
         undelivered, self._undelivered = self._undelivered, False
         return undelivered
+
+    def take_nothing_delivered(self) -> bool:
+        """True, once, if the last undelivered report left the target untouched.
+
+        Asked right after ``take_undelivered`` returned True.  "Untouched" is
+        a promise: input was withheld before it was sent, or a selection
+        failed and was put back.  A ``type`` or chord that failed after it
+        started might have landed, so it is not.
+        """
+        nothing, self._nothing_sent = self._nothing_sent, False
+        return nothing
 
     def withholding_input(self) -> bool:
         """True while a modifier key-up is owed to ydotool and cannot be paid.
@@ -796,14 +881,14 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             if not self._pay_debts():
                 named = {*mapped_mods, *(["shift"] if self._split_shift(key_name)[1] else [])}
                 if self._owed() - named:
-                    _logger.warning("Input dropped: a modifier may still be down at the device")
-                    self._undelivered = True
+                    self._note_withheld("Input dropped: a modifier may still be down at the device")
+                    self._mark_undelivered(nothing_sent=True)
                     return
             built = self._ydotool_key_argv(key_name, mapped_mods, mode)
             if built is None:
                 # Name the fact, never the key: it may be a typed letter.
                 _logger.warning("ydotool has no key code for the requested key; nothing sent")
-                self._undelivered = True
+                self._mark_undelivered(nothing_sent=True)
                 return
             argv, released = built
             self._log_send(f"{' '.join(argv)}")
@@ -811,7 +896,12 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             if self._succeeded(_run(argv, timeout=timeout)):
                 self._owed().difference_update(released)
             else:
-                self._undelivered = True
+                self._mark_undelivered(nothing_sent=False)
+                # A kill between the key-down and the key-up leaves the
+                # chord's own modifiers down at the device; owing them gets
+                # them released before any other key, so the next Backspace
+                # does not run under a stuck Ctrl.
+                self._owed().update(released)
             return
 
         # Translate literal punctuation to the X11 keysym name so the
@@ -890,6 +980,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             and len(text) == 1
             and "shift" in self._held()
             and self._ydotool_mode() == "raw"
+            and self._layout_is_us()
         ):
             # ``type`` presses and releases Shift around a capital (v1.0.4
             # Client/tool_type.c ``type_char``), which would drop the Shift
@@ -897,6 +988,9 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             # out as plain key events instead; the held Shift supplies it.
             base, needs_shift = self._split_shift(text)
             if needs_shift and base in _YDOTOOL_KEYCODES:
+                # Key codes are US positions, so only a confirmed plain US
+                # layout may type the capital as events; elsewhere ``type``
+                # (which maps the character) runs and the Shift is put back.
                 self.send_key(text)
                 return
 
@@ -920,8 +1014,24 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             return
         if self._held_back():
             return
-        if not self._succeeded(_run(argv, timeout=timeout)):
-            self._undelivered = True
+        result = _run(argv, timeout=timeout)
+        if (
+            result is not None
+            and result.returncode != 0
+            and self._ydotool_flavour is None
+            and "--escape=0" in argv
+        ):
+            # The flavour probe was unrecognised and 1.x was assumed.  An
+            # immediate refusal here means a 0.1.x that does not know
+            # ``--escape``: nothing was typed, so one retry without it is safe.
+            argv = [a for a in argv if a != "--escape=0"]
+            retry = _run(argv, timeout=timeout)
+            if self._succeeded(retry):
+                self._ydotool_flavour = "named"
+                _logger.info("ydotool generation: named keys (it refused --escape)")
+                result = retry
+        if not self._succeeded(result):
+            self._mark_undelivered(nothing_sent=False)
         if "shift" in self._held():
             _run(["ydotool", "key", f"{_YDOTOOL_KEYCODES['shift']}:1"])
 
@@ -1052,6 +1162,25 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         *modifiers, action_key = keys
         self.send_key(action_key, modifiers=modifiers if modifiers else None)
 
+    def _collapse_selection(self, tool: str) -> bool:
+        """Drop a half-made Shift+Left selection without deleting anything.
+
+        The selection runs leftwards from the caret, so Right collapses it to
+        its right end: the caret's old place.  Shift must be up first, or the
+        arrow would extend it; a Shift we hold is lifted around the tap and
+        put back.  True if the tap went out.
+        """
+        if tool == "xdotool":
+            return self._succeeded(_run(["xdotool", "key", "--clearmodifiers", "Right"]))
+        if tool == "named":
+            return self._succeeded(_run(["ydotool", "key", "right"]))
+        right = _YDOTOOL_KEYCODES["Right"]
+        shift = _YDOTOOL_KEYCODES["shift"]
+        events = [f"{right}:1", f"{right}:0"]
+        if "shift" in self._held():
+            events = [f"{shift}:0", *events, f"{shift}:1"]
+        return self._succeeded(_run(["ydotool", "key", *events]))
+
     def _select_raw(self, count: int) -> bool:
         """Shift+Left x *count* on ydotool 1.x, in bounded groups.
 
@@ -1061,7 +1190,8 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         instead of selecting, and the replacement landed beside the old
         text).  A group that times out, will not start or exits non-zero
         gets a lone Shift-up so the target is not left with Shift down, and
-        ends the selection.
+        ends the selection; what was selected so far is collapsed again so
+        the user's next key does not overwrite it.
         """
         if self._held_back():
             return False
@@ -1069,6 +1199,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         shift = _YDOTOOL_KEYCODES["shift"]
         owned = "shift" not in self._held()
         remaining = count
+        selected_any = False
         while remaining > 0:
             n = min(remaining, _SELECT_GROUP)
             events = [f"{shift}:1"]
@@ -1079,10 +1210,19 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                 ["ydotool", "key", *events], timeout=_deadline(len(events), _PER_EVENT_RAW_S)
             )
             if not self._succeeded(result):
-                self._undelivered = True
+                shift_up = True
                 if owned:
-                    _run(["ydotool", "key", f"{shift}:0"])
+                    shift_up = self._succeeded(_run(["ydotool", "key", f"{shift}:0"]))
+                    if not shift_up:
+                        self._owed().add("shift")
+                # A group that exited non-zero never ran; one that was killed
+                # may have selected some of its taps.
+                restored = shift_up
+                if shift_up and (selected_any or result is None):
+                    restored = self._collapse_selection("raw")
+                self._mark_undelivered(nothing_sent=restored)
                 return False
+            selected_any = True
             remaining -= n
         return True
 
@@ -1119,10 +1259,12 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         if self._tool == "xdotool":
             chords = ["shift+Left"] * backspace_count
             self._log_send(f"xdotool key shift+Left×{backspace_count} + type '{text}'")
-            selected = self._succeeded(_run(["xdotool", "key", "--clearmodifiers", *chords]))
+            sel = _run(["xdotool", "key", "--clearmodifiers", *chords])
+            selected = self._succeeded(sel)
             if not selected:
                 # The bridge must not learn a word that never appeared.
-                self._undelivered = True
+                restored = sel is not None or self._collapse_selection("xdotool")
+                self._mark_undelivered(nothing_sent=restored)
         elif self._ydotool_mode() == "raw":
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
             selected = self._select_raw(backspace_count)
@@ -1131,13 +1273,13 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
             # One call carries every chord, each about four events at 0.1.x's
             # pace, so the default 2 s would kill a long selection half way.
-            selected = self._succeeded(
-                _run(argv, timeout=_deadline(backspace_count, _PER_CHAR_RAW_S))
-            )
+            sel = _run(argv, timeout=_deadline(backspace_count, _PER_CHAR_RAW_S))
+            selected = self._succeeded(sel)
             if not selected:
-                self._undelivered = True
                 # A kill mid-chord can leave Shift down; a bare tap puts it up.
                 _run(["ydotool", "key", "shift"])
+                restored = sel is not None or self._collapse_selection("named")
+                self._mark_undelivered(nothing_sent=restored)
         if not selected:
             # Typing now would insert beside the old text instead of over it.
             _logger.error("Selecting the text to replace failed; replacement not typed")

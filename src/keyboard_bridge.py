@@ -880,6 +880,12 @@ class KeyboardBridge(QObject):
         # returns, and at the top of every keystroke path in case the next
         # one is called before the event loop turns.  See `_note_delivery`.
         self._undelivered_input = False
+        # Whether every undelivered report waiting to settle left the target
+        # untouched (input withheld, a selection put back); see
+        # `_settle_delivery`.
+        self._undelivered_untouched = False
+        # The synthesizer's withheld state is reported once per transition.
+        self._withheld_reported = False
         self._undelivered_timer = QTimer(self)
         self._undelivered_timer.setSingleShot(True)
         self._undelivered_timer.setInterval(0)
@@ -1394,18 +1400,51 @@ class KeyboardBridge(QObject):
         """
         # `is True`: a test's bare mock synthesizer answers with a Mock.
         if self._synth.take_undelivered() is True:
+            untouched = self._synth.take_nothing_delivered() is True
+            if self._undelivered_input:
+                untouched = untouched and self._undelivered_untouched
+            self._undelivered_untouched = untouched
             self._undelivered_input = True
             self._undelivered_timer.start()
 
-    def _settle_undelivered_input(self) -> bool:
-        """Drop the typing context if a send was not delivered; True if it was dropped."""
+    def _settle_delivery(self, *, keep_context_if_untouched: bool = False) -> Optional[str]:
+        """Settle a send that was not delivered.
+
+        None if everything arrived.  Otherwise ``"withheld"`` when the target
+        is known to be untouched (nothing was sent, or a half-made selection
+        was put back), so the same input may be sent again, and ``"unknown"``
+        when a send was attempted and failed, so it may have landed in part
+        or whole and a retry could type it twice.
+
+        The typing context is dropped (the screen is no longer what the
+        buffers say) unless the target is untouched and the caller asked to
+        keep it: a retry of a replacement needs the span it replaces.
+        """
         if not self._undelivered_input:
-            return False
+            return None
+        untouched = self._undelivered_untouched
         self._undelivered_input = False
+        self._undelivered_untouched = False
         self._undelivered_timer.stop()
+        if untouched and keep_context_if_untouched:
+            _logger.warning("Input was not delivered; nothing was sent, typing context kept")
+            return "withheld"
         _logger.warning("Input was not delivered; typing context dropped")
         self._reset_after_unseen_edit()
-        return True
+        return "withheld" if untouched else "unknown"
+
+    def _settle_undelivered_input(self) -> bool:
+        """Drop the typing context if a send was not delivered; True if it was dropped."""
+        return self._settle_delivery() is not None
+
+    def _count_keystroke(self, key: str) -> None:
+        """Count a keystroke for the analytics, once it is known to have gone out.
+
+        An undelivered one is not a keystroke the user got (the same rule
+        the learning paths follow), and privacy mode counts nothing.
+        """
+        if not self._privacy_mode and not self._undelivered_input:
+            self._analytics.record_keystroke(key)
 
     def _input_withheld(self) -> bool:
         """True if the synthesizer would refuse this keystroke with none of it sent.
@@ -1420,8 +1459,14 @@ class KeyboardBridge(QObject):
         """
         # `is True`: a test's bare mock synthesizer answers with a Mock.
         if self._synth.withholding_input() is True:
-            _logger.warning("Keystroke refused: the synthesizer is withholding input")
+            # Every key while a release is owed lands here: say it once.
+            if self._withheld_reported:
+                _logger.debug("Keystroke refused: the synthesizer is withholding input")
+            else:
+                self._withheld_reported = True
+                _logger.warning("Keystroke refused: the synthesizer is withholding input")
             return True
+        self._withheld_reported = False
         return False
 
     # ------------------------------------------------------------------
@@ -2027,13 +2072,14 @@ class KeyboardBridge(QObject):
         # longer the one being undone.  A sentence mark below sets it again.
         self._settle_undelivered_input()
         if self._input_withheld():
+            # Refused whole, but a sticky Ctrl/Alt/Shift armed for it must
+            # not survive to turn the first key after recovery into a chord.
+            self._release_sticky_modifiers()
             return
         self._undoable = None
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
-        if not self._privacy_mode:
-            self._analytics.record_keystroke(key)
         if literal:
             char = key
         elif self._shift_active or self._caps_lock_active or self._pending_auto_cap:
@@ -2102,6 +2148,7 @@ class KeyboardBridge(QObject):
             # right-click-locked (held down until the user releases it) —
             # locked lets Ctrl+C, Ctrl+V, ... fire without re-tapping.
             self._release_sticky_modifiers()
+            self._count_keystroke(key)
             # ...but it can have changed the text in any way (Ctrl+A selects
             # the word being typed, Ctrl+Z undoes it), so the buffers no
             # longer describe what is before the caret.  No allow-list of
@@ -2135,6 +2182,7 @@ class KeyboardBridge(QObject):
                 # did not arrive ended no sentence).
                 self._release_sticky_modifiers()
                 return
+            self._count_keystroke(key)
 
         # Privacy mode — send keystrokes but don't learn or predict
         if self._privacy_mode:
@@ -2387,6 +2435,7 @@ class KeyboardBridge(QObject):
         # carry a programmed chord naming the very modifier that is owed a
         # key-up, which is sent (and pays the debt).
         if key_name not in FUNCTION_KEYS and self._input_withheld():
+            self._release_sticky_modifiers()
             return
         self._check_password_field_sync()
         self._note_own_keystroke()
@@ -3100,6 +3149,7 @@ class KeyboardBridge(QObject):
         if self._settle_undelivered_input() and was_token_pill:
             return
         if self._input_withheld():
+            self._release_sticky_modifiers()
             return
         # Structured-token pills take a different insert path entirely:
         # what they display is not what they type, and the prefix they
@@ -5192,36 +5242,54 @@ class KeyboardBridge(QObject):
         while the caret sits in a password field is the thing worth
         preventing, not the typing.
         """
-        if self._insert_spoken_text(text) or not text.strip():
+        status = self._insert_spoken_status(text)
+        if status in ("ok", "dropped"):
+            # "dropped" is the deliberate refusal (nothing to say, or an
+            # edit popup is open): not a failure, and nothing is copied.
             return
-        # Speech is never lost: a phrase that could not be typed (input
-        # withheld, or a send that did not arrive) is kept on the clipboard
-        # and the user is told, rather than vanishing.
-        if self._copy_to_clipboard(text.strip()):
-            self.dictationError.emit("Could not type that phrase, so it was copied instead.")
+        # Speech is never lost: a phrase that could not be typed is kept on
+        # the clipboard, but only where the user allows it.  Copy Finished
+        # Dictation off, or privacy mode, means no clipboard write at all
+        # (the same guards as `_on_dictation_run_finished`).
+        cfg = self._dictation_config
+        copied = not self._privacy_mode and cfg.auto_copy and self._copy_to_clipboard(text.strip())
+        if status == "unknown":
+            message = "That phrase may not have been typed. Check the text."
         else:
-            self.dictationError.emit("Could not type that phrase.")
+            message = "Could not type that phrase."
+        if copied:
+            message += " It was copied."
+        elif cfg.history_enabled and not self._privacy_mode:
+            message += " It is saved in History."
+        self.dictationError.emit(message)
 
     def _insert_spoken_text(self, text: str) -> bool:
+        """True if the phrase was typed; see `_insert_spoken_status`."""
+        return self._insert_spoken_status(text) == "ok"
+
+    def _insert_spoken_status(self, text: str) -> str:
         """The verbatim insert behind dictated phrases and AI drafts.
 
-        Returns False when nothing was typed.  Shared so a written draft
-        and a dictated phrase cannot drift apart on spacing, buffer
-        mirroring or modifier handling, which is the whole point of
-        having one path.
+        Shared so a written draft and a dictated phrase cannot drift apart on
+        spacing, buffer mirroring or modifier handling, which is the whole
+        point of having one path.  Returns ``"ok"`` (typed), ``"dropped"``
+        (empty, or an edit popup is open: a deliberate refusal), ``"withheld"``
+        (nothing was sent and the screen is as it was, so a retry is safe) or
+        ``"unknown"`` (a send was attempted and failed, so it may be on
+        screen and a retry could type it twice).
         """
         phrase = text.strip()
         if not phrase:
-            return False
+            return "dropped"
         if self._edit_mode_active:
             # Dictating into our own edit popups would need an
             # "insert this string" edit signal, which does not exist yet
             # (the edit surfaces take one character at a time).  Dropping
             # the phrase beats typing it into the app behind the popup,
             # which is not where the user is looking.
-            return False
+            return "dropped"
         if self._input_withheld():
-            return False
+            return "withheld"
 
         deferred_space, _ = self._begin_verbatim_insert()
 
@@ -5237,8 +5305,9 @@ class KeyboardBridge(QObject):
         self._send_literal_text(deferred_space + lead + phrase)
         # A send the synthesizer could not vouch for is not on screen, so
         # nothing is mirrored and the caller (the draft preview) keeps it.
-        if self._settle_undelivered_input():
-            return False
+        failed = self._settle_delivery()
+        if failed is not None:
+            return failed
 
         # Mirror the insert into the on-screen model so the next-word
         # predictions that come back after dictation are built on what is
@@ -5277,7 +5346,7 @@ class KeyboardBridge(QObject):
         self._predictions = []
         self.predictionsChanged.emit([])
         _logger.debug("Dictated phrase inserted (%d chars)", len(phrase))
-        return True
+        return "ok"
 
     @Slot()
     def toggleDictation(self) -> None:
@@ -5311,14 +5380,31 @@ class KeyboardBridge(QObject):
             return
         self._dictation_controller().toggle("write")
 
-    @Slot(str, result=bool)
-    def insertDictationDraft(self, text: str) -> bool:
-        """Type an accepted AI draft.  False if nothing could be typed.
+    @Slot(str, result=str)
+    def insertDictationDraft(self, text: str) -> str:
+        """Type an accepted AI draft; a status for the preview.
 
         Same path and same privacy rule as a dictated phrase (not gated:
         the user pressed Insert).  Does not teach the prediction model.
+        ``"ok"``: typed, close the preview.  ``"withheld"``: nothing was
+        typed (empty, an editor is open, input refused); keep the preview.
+        ``"unknown"``: a send failed and the text may be on screen, so the
+        preview closes rather than invite a second, doubled insert; the
+        draft is said to be in History, or copied (not in privacy mode) when
+        History is off, and ``dictationError`` carries that message.
         """
-        return self._insert_spoken_text(text)
+        status = self._insert_spoken_status(text)
+        if status == "dropped":
+            return "withheld"
+        if status == "unknown":
+            cfg = self._dictation_config
+            message = "That draft may not have been typed. Check the text."
+            if cfg.history_enabled:
+                message += " It is saved in History."
+            elif not self._privacy_mode and self._copy_to_clipboard(text.strip()):
+                message += " It was copied."
+            self.dictationError.emit(message)
+        return status
 
     @Slot(str, result=bool)
     def copyDictationDraft(self, text: str) -> bool:
@@ -7009,8 +7095,8 @@ class KeyboardBridge(QObject):
             cleaned = cleaned[: KeyboardBridge._MAX_EDIT_LEN].rstrip()
         return cleaned
 
-    @Slot(str, str, result=bool)
-    def editPrediction(self, original: str, edited: str) -> bool:
+    @Slot(str, str, result=str)
+    def editPrediction(self, original: str, edited: str) -> str:
         """User edited a prediction (e.g. to fix capitalization). Insert it and learn.
 
         What is learned depends on whether the spelling changed.  A Save
@@ -7025,15 +7111,21 @@ class KeyboardBridge(QObject):
         that injects a never-typed word permanently.  Casing is recorded
         either way through ``set_capitalization``.
 
-        Returns True only when the edit reached the app, so QML flashes
-        "Saved" for a real save and keeps the popup open otherwise.
+        Returns a status for QML.  ``"ok"``: the edit reached the app ("Saved").
+        ``"withheld"``: nothing was typed and the text on screen is as it
+        was (input refused, or the selection failed and was put back); the
+        replaced span is kept, so the popup stays open and a second Save
+        selects it again.  ``"unknown"``: a send was attempted and failed, so
+        the word may or may not have been replaced; the typing context is
+        dropped, nothing is learned, and the popup should close, because a
+        retry could type it twice.
         """
         # Close the same 200 ms race _press_char guards against, mirroring
         # pressPrediction.
         self._check_password_field_sync()
         self._settle_undelivered_input()
         if self._input_withheld():
-            return False
+            return "withheld"
         # A structured token is not a word, and this path is word-shaped
         # throughout: it replaces `len(_current_word)` characters, which
         # is only part of the typed run (leaving "555-555-123-9999" on
@@ -7043,10 +7135,10 @@ class KeyboardBridge(QObject):
         # retyping it; the pill's context menu is suppressed for the same
         # reason (see _is_live_token_pill).
         if self._is_live_token_pill(original):
-            return False
+            return "withheld"
         edited = self._sanitize_edit(edited)
         if not edited:
-            return False
+            return "withheld"
         self._undoable = None
 
         # Insert the edited word (same as pressPrediction but with edited
@@ -7061,8 +7153,9 @@ class KeyboardBridge(QObject):
             if deferred_space:
                 self._send_text(deferred_space)
             self._replace_text(len(self._current_word), edited + " ")
-        if self._settle_undelivered_input():
-            return False
+        failed = self._settle_delivery(keep_context_if_untouched=True)
+        if failed is not None:
+            return failed
 
         # Learn the preferred capitalization. Suppressed in privacy mode:
         # this persists into the model, same as pressPrediction's guards.
@@ -7110,7 +7203,7 @@ class KeyboardBridge(QObject):
             len(original),
             len(edited),
         )
-        return True
+        return "ok"
 
     # --- Audio Feedback ---
 

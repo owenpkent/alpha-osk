@@ -741,7 +741,7 @@ Slots:
 | `setDictationMaxSeconds(int)` / `setDictationSilenceSeconds(int)` | Clamped to the ranges in `config.py`. |
 | `setDictationStreamInserts(bool)` | Off holds a run back and inserts it once, raw (or cleaned, if cleanup is on). |
 | `toggleAiWriting()` | Starts or stops a Write with AI run. Refused in privacy mode, when writing is off, or when either key is missing, each with a sentence naming the fix. |
-| `insertDictationDraft(str) -> bool` / `copyDictationDraft(str) -> bool` | The draft popup's Insert and Copy. Insert shares the dictated phrase's insert path (`_insert_spoken_text`), is not gated on privacy mode, and teaches nothing. |
+| `insertDictationDraft(str) -> str` / `copyDictationDraft(str) -> bool` | The draft popup's Insert and Copy. Insert shares the dictated phrase's insert path (`_insert_spoken_status`), is not gated on privacy mode, and teaches nothing. It returns `"ok"` (close), `"withheld"` (nothing typed, keep the preview) or `"unknown"` (a send failed and the text may be on screen: the preview closes, and `dictationError` says the draft is in History, or copies it when History is off and privacy mode is not on). A dictated phrase that could not be typed is copied only when Copy Finished Dictation is on and privacy mode is off; otherwise the message just says it could not be typed (and that it is in History). An open edit popup is a quiet drop. |
 | `setDictationAnthropicKey(str) -> bool` / `clearDictationAnthropicKey() -> bool` | Honour the bool, like the Deepgram key. |
 | `setDictationCleanupEnabled(bool)` / `setDictationNumberFormat(str)` | The number format is allow-listed. |
 | `setDictationWritingEnabled(bool)` / `setDictationWritingStyle(str) -> bool` | |

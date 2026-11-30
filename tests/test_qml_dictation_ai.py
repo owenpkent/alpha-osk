@@ -331,7 +331,7 @@ class TestTheDraftPopup:
         popup = _child(root, "aiDraftPopup")
         bridge.dictationDraftReady.emit("Hello there")
         QCoreApplication.processEvents()
-        with patch.object(bridge, "_insert_spoken_text", return_value=True) as insert:
+        with patch.object(bridge, "_insert_spoken_status", return_value="ok") as insert:
             _call(popup, "insertDraft()")
         insert.assert_called_once_with("Hello there")
         QCoreApplication.processEvents()
@@ -342,11 +342,21 @@ class TestTheDraftPopup:
         popup = _child(root, "aiDraftPopup")
         bridge.dictationDraftReady.emit("Hello there")
         QCoreApplication.processEvents()
-        with patch.object(bridge, "_insert_spoken_text", return_value=False):
+        with patch.object(bridge, "_insert_spoken_status", return_value="withheld"):
             _call(popup, "insertDraft()")
         QCoreApplication.processEvents()
         assert popup.property("opened") is True
         assert _child(root, "snippetProblemToast").property("opened") is True
+
+    def test_an_unknown_outcome_closes_it_rather_than_invite_a_second_insert(self, qml_root):
+        root, _, bridge = qml_root
+        popup = _child(root, "aiDraftPopup")
+        bridge.dictationDraftReady.emit("Hello there")
+        QCoreApplication.processEvents()
+        with patch.object(bridge, "_insert_spoken_status", return_value="unknown"):
+            _call(popup, "insertDraft()")
+        QCoreApplication.processEvents()
+        assert popup.property("opened") is False
 
     def test_copy_uses_the_clipboard_path_and_stays_open(self, qml_root):
         root, _, bridge = qml_root

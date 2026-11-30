@@ -23,6 +23,9 @@ class _Probes:
 
     def __call__(self, cmd, **kw):
         self.calls.append(cmd)
+        keyed = f"{cmd[0]}:{cmd[-1]}"  # gsettings, by its key
+        if keyed in self.answers:
+            return subprocess.CompletedProcess(cmd, 0, stdout=self.answers[keyed], stderr="")
         if cmd[0] in self.answers:
             return subprocess.CompletedProcess(cmd, 0, stdout=self.answers[cmd[0]], stderr="")
         if cmd[0] == "ydotool":
@@ -33,6 +36,7 @@ class _Probes:
 def _synth(monkeypatch, answers, env=None):
     monkeypatch.delenv("XKB_DEFAULT_LAYOUT", raising=False)
     monkeypatch.delenv("XKB_DEFAULT_VARIANT", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     for k, v in (env or {}).items():
         monkeypatch.setenv(k, v)
     run = _Probes(answers)
@@ -127,25 +131,41 @@ class TestTheProbe:
         synth.send_key("z", modifiers=["ctrl"])
         assert _ydotool_calls(run) == []
 
-    def test_localectl_is_the_second_source(self, monkeypatch):
+    def test_localectl_is_the_system_default_so_it_is_not_trusted(self, monkeypatch):
         synth, run = _synth(
             monkeypatch,
             {"localectl": "   System Locale: LANG=en\n   X11 Layout: us\n"},
         )
         synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_gsettings_uses_the_most_recent_source(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {"gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
         assert len(_ydotool_calls(run)) == 1
 
-    def test_gsettings_is_the_last_source_and_uses_the_first_source(self, monkeypatch):
-        synth, run = _synth(monkeypatch, {"gsettings": "[('xkb', 'us'), ('xkb', 'fr')]\n"})
+    def test_several_sources_and_no_history_is_unknown(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {"gsettings:sources": "[('xkb', 'us'), ('xkb', 'fr')]\n"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_one_configured_source_is_trusted(self, monkeypatch):
+        synth, run = _synth(monkeypatch, {"gsettings:sources": "[('xkb', 'us')]\n"})
         synth.send_key("z", modifiers=["ctrl"])
         assert len(_ydotool_calls(run)) == 1
 
     def test_gsettings_variant_is_not_us(self, monkeypatch):
-        synth, run = _synth(monkeypatch, {"gsettings": "[('xkb', 'us+intl')]\n"})
+        synth, run = _synth(monkeypatch, {"gsettings:mru-sources": "[('xkb', 'us+intl')]\n"})
         synth.send_key("z", modifiers=["ctrl"])
         assert _ydotool_calls(run) == []
 
-    def test_a_multi_layout_list_judges_the_first(self, monkeypatch):
+    def test_a_multi_layout_list_is_unknown(self, monkeypatch):
         synth, run = _synth(monkeypatch, {"setxkbmap": _setxkb("fr,us")})
         synth.send_key("z", modifiers=["ctrl"])
         assert _ydotool_calls(run) == []
@@ -159,3 +179,215 @@ class TestResetIsQuietOnNamedYdotool:
             synth.reset_modifier_state()
         assert not [r for r in caplog.records if "cannot hold" in r.getMessage()]
         assert _ydotool_calls(run) == []
+
+
+class TestTheActiveLayoutIsWhatCounts:
+    def test_wayland_does_not_trust_setxkbmap(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {"setxkbmap": _setxkb("us"), "gsettings:mru-sources": "[('xkb', 'fr')]\n"},
+            env={"WAYLAND_DISPLAY": "wayland-0"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+        assert not [c for c in run.calls if c[0] == "setxkbmap"]
+
+    def test_x11_asks_setxkbmap_first(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {"setxkbmap": _setxkb("us"), "gsettings:mru-sources": "[('xkb', 'fr')]\n"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 1
+        assert not [c for c in run.calls if c[0] == "gsettings"]
+
+    def test_a_layout_switch_is_noticed_after_the_ttl_not_before(self, monkeypatch):
+        answers = {"setxkbmap": _setxkb("us")}
+        synth, run = _synth(monkeypatch, answers)
+        now = [100.0]
+        monkeypatch.setattr(linux_mod, "_now", lambda: now[0])
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 1
+        answers["setxkbmap"] = _setxkb("fr")
+        now[0] += 1.0
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 2  # still the cached answer
+        now[0] += linux_mod._LAYOUT_TTL_S
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 2  # asked again: French, refused
+        assert synth.take_undelivered() is True
+
+
+class _Scripted:
+    """Fake ``_run``: each ydotool/xdotool call takes the next scripted exit code.
+
+    ``None`` is a timeout; anything not scripted succeeds.
+    """
+
+    def __init__(self, script=()):
+        self.script = list(script)
+        self.calls: List[List[str]] = []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(cmd)
+        if cmd[0] not in ("ydotool", "xdotool"):
+            return None
+        code = self.script.pop(0) if self.script else 0
+        if code is None:
+            return None
+        return subprocess.CompletedProcess(cmd, code, stdout="", stderr="")
+
+
+def _raw(monkeypatch, script=(), layout="us", held=()):
+    monkeypatch.setattr(linux_mod, "_probe_keyboard_layout", lambda: layout)
+    run = _Scripted(script)
+    monkeypatch.setattr(linux_mod, "_run", run)
+    synth = linux_mod.LinuxKeySynthesizer.__new__(linux_mod.LinuxKeySynthesizer)
+    synth._tool = "ydotool"
+    synth._ydotool_flavour = "raw"
+    synth._held_mods = set(held)
+    return synth, run
+
+
+CODES = linux_mod._YDOTOOL_KEYCODES
+
+
+class TestAHeldShiftCapital:
+    def test_on_plain_us_it_goes_out_as_key_events(self, monkeypatch):
+        synth, run = _raw(monkeypatch, held=["shift"])
+        synth.send_text("A")
+        assert [c[1] for c in run.calls] == ["key"]
+        assert f"{CODES['a']}:1" in run.calls[0]
+
+    @pytest.mark.parametrize("layout", ["fr", "us(intl)", None], ids=["fr", "intl", "unknown"])
+    def test_elsewhere_it_is_typed_and_the_shift_put_back(self, monkeypatch, layout):
+        synth, run = _raw(monkeypatch, layout=layout, held=["shift"])
+        synth.send_text("A")
+        assert [c[1] for c in run.calls] == ["type", "key"]
+        assert run.calls[1][2:] == [f"{CODES['shift']}:1"]
+        assert synth.take_undelivered() is False
+
+    def test_a_real_chord_is_still_refused_off_us(self, monkeypatch):
+        synth, run = _raw(monkeypatch, layout="fr")
+        synth.send_key("z", modifiers=["ctrl"])
+        synth.send_key("z", modifiers=["shift", "ctrl"])
+        assert run.calls == []
+        assert synth.take_undelivered() is True
+
+
+class TestAChordCutShortOwesItsModifier:
+    def test_the_next_key_is_not_sent_under_a_stuck_ctrl(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[None])  # the chord times out
+        synth.send_key("s", modifiers=["ctrl"])
+        assert synth._owed() == {"ctrl"}
+        synth.send_key("BackSpace")
+        assert run.calls[1] == ["ydotool", "key", f"{CODES['ctrl']}:0"]
+        assert f"{CODES['BackSpace']}:1" in run.calls[2]
+        assert synth._owed() == set()
+
+    def test_a_modifier_we_hold_is_not_owed(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[None], held=["ctrl"])
+        synth.send_key("s", modifiers=["ctrl"])
+        assert synth._owed() == set()
+
+    def test_a_chord_that_went_out_owes_nothing(self, monkeypatch):
+        synth, run = _raw(monkeypatch)
+        synth.send_key("s", modifiers=["ctrl"])
+        assert synth._owed() == set()
+
+
+class TestAFailedSelectionIsPutBack:
+    def _replace(self, synth, n=250):
+        synth.replace_text(n, "Hello ")
+
+    def test_a_later_group_failing_collapses_what_was_selected(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[0, 1, 0, 0])
+        self._replace(synth)
+        assert not [c for c in run.calls if c[1] == "type"]
+        # the failed group, its Shift-up, then the Right tap that drops the selection
+        assert run.calls[-2] == ["ydotool", "key", f"{CODES['shift']}:0"]
+        assert run.calls[-1] == ["ydotool", "key", f"{CODES['Right']}:1", f"{CODES['Right']}:0"]
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is True
+
+    def test_a_first_group_that_never_ran_needs_no_collapse(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[1])
+        self._replace(synth, 5)
+        assert not [c for c in run.calls if f"{CODES['Right']}:1" in c]
+        assert synth.take_nothing_delivered() is True
+
+    def test_a_killed_first_group_may_have_selected_so_it_collapses(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[None])
+        self._replace(synth, 5)
+        assert f"{CODES['Right']}:1" in run.calls[-1]
+
+    def test_a_held_shift_is_lifted_around_the_collapse(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[0, 1], held=["shift"])
+        self._replace(synth, 150)
+        assert run.calls[-1][2:] == [
+            f"{CODES['shift']}:0",
+            f"{CODES['Right']}:1",
+            f"{CODES['Right']}:0",
+            f"{CODES['shift']}:1",
+        ]
+
+    def test_a_collapse_that_fails_leaves_the_outcome_unknown(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[0, 1, 0, 1])
+        self._replace(synth)
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is False
+
+    def test_xdotool_collapses_with_a_bare_right(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[None])
+        synth._tool = "xdotool"
+        self._replace(synth, 5)
+        assert run.calls[-1] == ["xdotool", "key", "--clearmodifiers", "Right"]
+        assert synth.take_nothing_delivered() is True
+
+    def test_old_ydotool_collapses_with_the_named_key(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[None])
+        synth._ydotool_flavour = "named"
+        self._replace(synth, 5)
+        assert run.calls[-1] == ["ydotool", "key", "right"]
+
+    def test_a_failed_type_is_not_nothing_delivered(self, monkeypatch):
+        synth, run = _raw(monkeypatch, script=[0, 1])  # selection fine, type fails
+        self._replace(synth, 5)
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is False
+
+
+class TestAnUnrecognisedFlavour:
+    def _unknown(self, monkeypatch, script, flavour=None):
+        synth, run = _raw(monkeypatch, script=script)
+        synth._ydotool_flavour = flavour
+        synth._probe_retry_at = 1e12  # the probe is not asked again here
+        return synth, run
+
+    def test_a_refused_escape_option_is_retried_without_it_once(self, monkeypatch):
+        synth, run = self._unknown(monkeypatch, [2, 0])
+        synth.send_text("hi")
+        assert "--escape=0" in run.calls[0] and "--escape=0" not in run.calls[1]
+        assert synth._ydotool_flavour == "named"
+        assert synth.take_undelivered() is False
+
+    def test_a_known_generation_is_never_retried(self, monkeypatch):
+        synth, run = self._unknown(monkeypatch, [2], flavour="raw")
+        synth.send_text("hi")
+        assert len(run.calls) == 1
+        assert synth.take_undelivered() is True
+
+
+class TestWithheldInputLogsOncePerTransition:
+    def test_repeats_are_debug_and_payment_is_reported(self, monkeypatch, caplog):
+        synth, run = _raw(monkeypatch, script=[1] * 4)
+        synth._owed().add("ctrl")
+        with caplog.at_level("DEBUG"):
+            synth.send_key("a")
+            caplog.clear()
+            for _ in range(3):
+                synth.send_key("a")
+            assert [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
+            synth.send_key("a")  # the script is spent: the key-up is paid
+        assert any("paid" in r.getMessage() for r in caplog.records)
+        assert synth._withheld_logged is False

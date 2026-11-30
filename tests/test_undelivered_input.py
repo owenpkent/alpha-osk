@@ -49,17 +49,28 @@ class DroppingKeyboard(FakeOSKeyboard):
         super().__init__()
         self.drop_next = 0
         self.withhold = False
+        # Sends lost with the target certainly untouched (a selection that
+        # failed and was put back): the other kind of loss, ``drop_next``,
+        # may have landed.
+        self.drop_untouched = 0
         self.attempts = 0
         self._lost = False
+        self._untouched = False
 
     def _drops(self) -> bool:
         self.attempts += 1
         if self.withhold:
             self._lost = True
             return True
+        if self.drop_untouched > 0:
+            self.drop_untouched -= 1
+            self._lost = True
+            self._untouched = True
+            return True
         if self.drop_next > 0:
             self.drop_next -= 1
             self._lost = True
+            self._untouched = False
             return True
         return False
 
@@ -81,6 +92,10 @@ class DroppingKeyboard(FakeOSKeyboard):
     def take_undelivered(self) -> bool:
         lost, self._lost = self._lost, False
         return lost
+
+    def take_nothing_delivered(self) -> bool:
+        untouched, self._untouched = self._untouched, False
+        return untouched
 
 
 @pytest.fixture
@@ -495,14 +510,14 @@ class TestSpokenAndEditedTextReportDelivery:
 
     def test_a_delivered_draft_reports_success_and_is_mirrored(self, rig):
         bridge, fake = rig
-        assert bridge.insertDictationDraft("hello there") is True
+        assert bridge.insertDictationDraft("hello there") == "ok"
         assert fake.text == "hello there"
         assert bridge._context_buffer.endswith("hello there")
 
     def test_a_lost_draft_reports_failure_and_is_not_mirrored(self, rig):
         bridge, fake = rig
         fake.drop_next = 1
-        assert bridge.insertDictationDraft("hello there") is False
+        assert bridge.insertDictationDraft("hello there") == "unknown"
         assert fake.text == ""
         assert "hello there" not in bridge._context_buffer
 
@@ -527,21 +542,149 @@ class TestSpokenAndEditedTextReportDelivery:
     def test_a_saved_edit_reports_true(self, rig):
         bridge, fake = rig
         _type(bridge, "hel")
-        assert bridge.editPrediction("hello", "Hello") is True
+        assert bridge.editPrediction("hello", "Hello") == "ok"
 
-    def test_a_lost_or_withheld_edit_reports_false(self, rig):
+    def test_a_lost_or_withheld_edit_reports_its_kind(self, rig):
         bridge, fake = rig
         _type(bridge, "hel")
         fake.drop_next = 1
-        assert bridge.editPrediction("hello", "Hello") is False
+        assert bridge.editPrediction("hello", "Hello") == "unknown"
         _type(bridge, "hel")
         fake.withhold = True
-        assert bridge.editPrediction("hello", "Hello") is False
+        assert bridge.editPrediction("hello", "Hello") == "withheld"
 
     def test_a_locked_ctrl_does_not_widen_the_edit_selection(self, rig):
         bridge, fake = rig
         _type(bridge, "one two hel")
         bridge.lockModifier("ctrl")
-        assert bridge.editPrediction("hello", "Hello") is True
+        assert bridge.editPrediction("hello", "Hello") == "ok"
         assert fake.text == "one two Hello "
         assert bridge._ctrl_locked is True
+
+
+class TestAFailedEditSaveKnowsWhatItLeftBehind:
+    def test_nothing_sent_keeps_the_span_so_a_second_save_works(self, rig):
+        bridge, fake = rig
+        _type(bridge, "helo")
+        fake.drop_untouched = 1
+        assert bridge.editPrediction("helo", "Hello") == "withheld"
+        assert fake.text == "helo"
+        assert bridge._current_word == "helo"
+        assert bridge.editPrediction("helo", "Hello") == "ok"
+        assert fake.text == "Hello "
+
+    def test_an_unknown_outcome_drops_the_span_and_learns_nothing(self, rig):
+        bridge, fake = rig
+        _type(bridge, "helo")
+        fake.drop_next = 1
+        with patch.object(bridge._predictor, "learn_from_selection") as learned:
+            assert bridge.editPrediction("helo", "Hello") == "unknown"
+        assert learned.call_count == 0
+        assert bridge._current_word == ""
+
+
+class TestADictatedPhraseThatCouldNotBeTyped:
+    def _errors(self, bridge):
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        return errors
+
+    def test_auto_copy_off_means_no_clipboard_write(self, rig):
+        bridge, fake = rig
+        bridge._dictation_config.auto_copy = False
+        errors = self._errors(bridge)
+        fake.withhold = True
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            bridge._insert_dictated_text("lost words")
+        assert copied.call_count == 0
+        assert len(errors) == 1
+        assert errors[0].startswith("Could not type that phrase.")
+        assert "copied" not in errors[0]
+        assert "History" in errors[0]
+
+    def test_privacy_mode_means_no_clipboard_write(self, rig):
+        bridge, fake = rig
+        bridge.setPrivacyMode(True)
+        errors = self._errors(bridge)
+        fake.withhold = True
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            bridge._insert_dictated_text("lost words")
+        assert copied.call_count == 0
+        assert errors == ["Could not type that phrase."]
+
+    def test_a_send_that_failed_says_it_may_have_been_typed(self, rig):
+        bridge, fake = rig
+        errors = self._errors(bridge)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard", return_value=True):
+            bridge._insert_dictated_text("lost words")
+        assert errors[0].startswith("That phrase may not have been typed")
+
+    def test_an_open_edit_popup_is_a_quiet_drop(self, rig):
+        bridge, fake = rig
+        errors = self._errors(bridge)
+        bridge.beginEditSession("snippets")
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            bridge._insert_dictated_text("words")
+        assert copied.call_count == 0
+        assert errors == []
+
+
+class TestADraftWhoseSendFailed:
+    def test_it_is_said_to_be_in_history_when_history_is_on(self, rig):
+        bridge, fake = rig
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        fake.drop_next = 1
+        assert bridge.insertDictationDraft("a draft") == "unknown"
+        assert "History" in errors[0]
+
+    def test_it_is_copied_when_history_is_off(self, rig):
+        bridge, fake = rig
+        bridge._dictation_config.history_enabled = False
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard", return_value=True) as copied:
+            assert bridge.insertDictationDraft("a draft") == "unknown"
+        copied.assert_called_once_with("a draft")
+        assert "copied" in errors[0]
+
+    def test_withheld_input_keeps_the_preview_and_says_nothing(self, rig):
+        bridge, fake = rig
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        fake.withhold = True
+        assert bridge.insertDictationDraft("a draft") == "withheld"
+        assert errors == []
+
+
+class TestARefusedKeyDoesNotLeaveAModifierArmed:
+    @pytest.mark.parametrize("how", ["char", "special", "pill"])
+    def test_sticky_ctrl_is_released(self, rig, how):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        bridge.toggleCtrl()
+        assert bridge._ctrl_active is True
+        fake.withhold = True
+        if how == "char":
+            bridge.pressKey("a")
+        elif how == "special":
+            bridge.pressSpecialKey("space")
+        else:
+            bridge.pressPrediction("hello")
+        assert bridge._ctrl_active is False
+
+
+class TestOnlyADeliveredKeystrokeIsCounted:
+    def test_lost_and_refused_keys_are_not_counted(self, rig):
+        bridge, fake = rig
+        with patch.object(bridge._analytics, "record_keystroke") as counted:
+            fake.drop_next = 1
+            bridge.pressKey("h")
+            fake.withhold = True
+            bridge.pressKey("h")
+            assert counted.call_count == 0
+            fake.withhold = False
+            bridge.pressKey("h")
+            assert counted.call_count == 1

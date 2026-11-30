@@ -1273,7 +1273,7 @@ class TestToggleAiWriting:
 
 class TestInsertAndCopyDraft:
     def test_insert_types_verbatim_and_returns_true(self, bridge: KeyboardBridge):
-        assert bridge.insertDictationDraft("Dear Sam,\nlunch?") is True
+        assert bridge.insertDictationDraft("Dear Sam,\nlunch?") == "ok"
         assert _sent(bridge) == "Dear Sam,\nlunch?"
 
     def test_it_spaces_after_existing_text_like_a_dictated_phrase(self, bridge: KeyboardBridge):
@@ -1282,16 +1282,16 @@ class TestInsertAndCopyDraft:
         assert _sent(bridge) == "hello world"
 
     def test_empty_text_and_edit_sessions_refuse(self, bridge: KeyboardBridge):
-        assert bridge.insertDictationDraft("   ") is False
+        assert bridge.insertDictationDraft("   ") == "withheld"
         bridge.beginEditSession("snippets")
-        assert bridge.insertDictationDraft("text") is False
+        assert bridge.insertDictationDraft("text") == "withheld"
         assert _sent(bridge) == ""
 
     def test_not_gated_on_privacy_mode_and_does_not_learn(self, bridge: KeyboardBridge):
         bridge.setPrivacyMode(True)
         learned = MagicMock()
         bridge._predictor.learn_from_selection = learned
-        assert bridge.insertDictationDraft("hello") is True
+        assert bridge.insertDictationDraft("hello") == "ok"
         assert _sent(bridge) == "hello"
         learned.assert_not_called()
 

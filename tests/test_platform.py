@@ -1057,8 +1057,10 @@ class TestLinuxSelectionGroupsAndFailure:
     def test_a_group_that_times_out_is_cleaned_up_and_nothing_is_typed(self, monkeypatch):
         synth, calls = self._make("ydotool", "raw", monkeypatch, fail_on=2, result=None)
         synth.replace_text(250, "x")
-        assert [c[1] for c in calls] == ["key", "key", "key"]
-        assert calls[-1] == ["ydotool", "key", "42:0"]
+        # Shift-up, then a Right tap that drops the half-made selection.
+        assert [c[1] for c in calls] == ["key", "key", "key", "key"]
+        assert calls[-2] == ["ydotool", "key", "42:0"]
+        assert calls[-1] == ["ydotool", "key", "106:1", "106:0"]
 
     def test_a_nonzero_exit_is_cleaned_up_and_nothing_is_typed(self, monkeypatch):
         bad = subprocess.CompletedProcess(["ydotool"], 1, stdout="", stderr="")
@@ -1077,14 +1079,17 @@ class TestLinuxSelectionGroupsAndFailure:
     def test_failed_xdotool_selection_does_not_type(self, monkeypatch):
         synth, calls = self._make("xdotool", None, monkeypatch, fail_on=1, result=None)
         synth.replace_text(3, "hello")
-        assert [c[1] for c in calls] == ["key"]
+        # The kill may have selected some: a bare Right drops it, no typing.
+        assert [c[1] for c in calls] == ["key", "key"]
+        assert calls[-1] == ["xdotool", "key", "--clearmodifiers", "Right"]
 
     def test_failed_named_selection_does_not_type(self, monkeypatch):
         synth, calls = self._make("ydotool", "named", monkeypatch, fail_on=1, result=None)
         synth.replace_text(3, "hello")
-        # The selection, then a bare Shift tap so none is left down.
-        assert [c[1] for c in calls] == ["key", "key"]
+        # The selection, a bare Shift tap so none is left down, then Right.
+        assert [c[1] for c in calls] == ["key", "key", "key"]
         assert calls[1][2:] == ["shift"]
+        assert calls[2][2:] == ["right"]
         assert synth.take_undelivered() is True
 
     def test_a_long_named_selection_gets_a_longer_deadline(self, monkeypatch):

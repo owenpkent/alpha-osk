@@ -487,7 +487,7 @@ class TestTheDraftActionsAreTargets:
     def test_invoke_on_insert_types_the_draft_and_closes_the_preview(self, qml_root):
         root, _, bridge = qml_root
         _open_draft(root, bridge, "Hello there")
-        with patch.object(bridge, "_insert_spoken_text", return_value=True) as insert:
+        with patch.object(bridge, "_insert_spoken_status", return_value="ok") as insert:
             assert QMetaObject.invokeMethod(
                 _draft_buttons(root)["insert"], "activateFromAssistiveClient"
             )
@@ -507,7 +507,7 @@ class TestTheDraftActionsAreTargets:
     def test_invoke_on_discard_closes_without_typing(self, qml_root):
         root, _, bridge = qml_root
         _open_draft(root, bridge)
-        with patch.object(bridge, "_insert_spoken_text") as insert:
+        with patch.object(bridge, "_insert_spoken_status") as insert:
             QMetaObject.invokeMethod(_draft_buttons(root)["discard"], "activateFromAssistiveClient")
             QCoreApplication.processEvents()
         insert.assert_not_called()
@@ -529,7 +529,7 @@ class TestTheDraftActionsAreTargets:
         button = _draft_buttons(root)["insert"]
         _draft_popup(root).close()
         _settle(root)
-        with patch.object(bridge, "_insert_spoken_text", return_value=True) as insert:
+        with patch.object(bridge, "_insert_spoken_status", return_value="ok") as insert:
             QMetaObject.invokeMethod(button, "activateFromAssistiveClient")
             QCoreApplication.processEvents()
         insert.assert_not_called()

@@ -4834,6 +4834,24 @@ Window {
             // Popup, not an Item, so findChild has to search by name
             // rather than by type.
             objectName: "predEditPopup"
+            // Saves the edit and says whether the popup should close.
+            // "ok" flashes Saved; "unknown" (a send failed after it started,
+            // so the word may be on screen) closes with a warning rather than
+            // invite a second, doubled save; "withheld" (nothing was typed)
+            // keeps the popup open for another try.
+            function saveEdit(original, edited) {
+                var status = keyboard.editPrediction(original, edited)
+                if (status === "ok") {
+                    editSavedToast.flash()
+                    return true
+                }
+                if (status === "unknown") {
+                    snippetProblemToast.flash(qsTr("That edit may not have been typed. Check the text."))
+                    return true
+                }
+                snippetProblemToast.flash(qsTr("Could not save that edit"))
+                return false
+            }
             parent: Overlay.overlay
             x: (root.width - width) / 2
             y: 36
@@ -4905,12 +4923,8 @@ Window {
                     } else if (name === "return" || name === "enter") {
                         // Accept the edit
                         if (predEditField.text.trim() && keyboard) {
-                            if (keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim()))
-                                editSavedToast.flash()
-                            else {
-                                snippetProblemToast.flash(qsTr("Could not save that edit"))
+                            if (!predEditPopup.saveEdit(predEditField.originalWord, predEditField.text.trim()))
                                 return
-                            }
                         }
                         predEditPopup.close()
                     } else if (name === "escape") {
@@ -4977,12 +4991,8 @@ Window {
 
                     onAccepted: {
                         if (text.trim() && keyboard) {
-                            if (keyboard.editPrediction(originalWord, text.trim()))
-                                editSavedToast.flash()
-                            else {
-                                snippetProblemToast.flash(qsTr("Could not save that edit"))
+                            if (!predEditPopup.saveEdit(originalWord, text.trim()))
                                 return
-                            }
                         }
                         predEditPopup.close()
                     }
@@ -5014,12 +5024,8 @@ Window {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (predEditField.text.trim() && keyboard) {
-                                if (keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim()))
-                                    editSavedToast.flash()
-                                else {
-                                    snippetProblemToast.flash(qsTr("Could not save that edit"))
+                                if (!predEditPopup.saveEdit(predEditField.originalWord, predEditField.text.trim()))
                                     return
-                                }
                             }
                             predEditPopup.close()
                         }
@@ -5748,7 +5754,12 @@ Window {
                 else close()
             }
             function insertDraft() {
-                if (keyboard && keyboard.insertDictationDraft(aiDraftPopup.draft))
+                if (!keyboard) return
+                // "unknown": the text may be on screen, so the preview closes
+                // (a retry could type it twice); the bridge has already said
+                // where the draft went.
+                var status = keyboard.insertDictationDraft(aiDraftPopup.draft)
+                if (status === "ok" || status === "unknown")
                     aiDraftPopup.close()
                 else
                     snippetProblemToast.flash(qsTr("Could not insert the draft. Close any open editor and try again."))

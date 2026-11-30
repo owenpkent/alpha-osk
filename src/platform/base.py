@@ -236,7 +236,21 @@ class KeySynthesizerBase(ABC):
         input was withheld or its call failed reports it here, and the
         bridge drops the typing context it recorded for text that is not
         on screen.  The default is False: a backend that cannot tell
-        (Windows ``SendInput``, xdotool) is trusted, as before.
+        (Windows ``SendInput``) is trusted, as before.  The Linux backend
+        reports ydotool failures and a failed xdotool selection in
+        ``replace_text``; its other xdotool calls are trusted.
+        """
+        return False
+
+    def take_nothing_delivered(self) -> bool:
+        """True, once, if the report just taken by ``take_undelivered`` changed nothing.
+
+        Two kinds of failure differ in what a retry does.  Input withheld
+        before it was sent, or a selection that failed and was put back,
+        left the target as it was: the caller may keep its context and let
+        the user try again.  A send that failed after it started may have
+        landed in part or whole, so a retry could type it twice.  The
+        default is False, "unknown", which is the safe answer.
         """
         return False
 
