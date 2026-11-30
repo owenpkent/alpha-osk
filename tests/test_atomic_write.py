@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from src.atomic_write import atomic_write_json, atomic_write_text
+from src.atomic_write import atomic_write_json, atomic_write_text, atomic_write_via
 
 
 class TestAtomicWriteText:
@@ -63,6 +63,32 @@ class TestAtomicWriteText:
         atomic_write_text(path, "shh", mode=0o600)
         actual = stat.S_IMODE(path.stat().st_mode)
         assert actual == 0o600
+
+
+class TestAtomicWriteVia:
+    def test_the_file_appears_only_when_the_block_ends(self, tmp_path: Path) -> None:
+        path = tmp_path / "out.bin"
+        with atomic_write_via(path) as tmp:
+            tmp.write_bytes(b"data")
+            assert not path.exists()
+        assert path.read_bytes() == b"data"
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_a_failure_keeps_the_original_and_removes_the_temp(self, tmp_path: Path) -> None:
+        path = tmp_path / "out.bin"
+        path.write_bytes(b"original")
+        with pytest.raises(KeyboardInterrupt):
+            with atomic_write_via(path) as tmp:
+                tmp.write_bytes(b"half")
+                raise KeyboardInterrupt
+        assert path.read_bytes() == b"original"
+        assert list(tmp_path.iterdir()) == [path]
+
+    def test_it_creates_the_parent_directory(self, tmp_path: Path) -> None:
+        path = tmp_path / "a" / "b" / "out.bin"
+        with atomic_write_via(path) as tmp:
+            tmp.write_bytes(b"x")
+        assert path.read_bytes() == b"x"
 
 
 class TestAtomicWriteJson:
