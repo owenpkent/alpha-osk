@@ -73,6 +73,14 @@ class _NullNgramView:
     def learn(self, text: str) -> List[str]:
         return []
 
+    def learn_next(
+        self, text: str, tail: Sequence[Optional[str]] = ()
+    ) -> Tuple[List[str], Tuple[Optional[str], ...]]:
+        return [], tuple(tail)
+
+    def context_entries(self, text: str) -> Tuple[Optional[str], ...]:
+        return ()
+
     def get_stats(self) -> Dict[str, Any]:
         # The same keys NgramPredictor.get_stats returns, so the dashboard
         # shows zeros rather than missing fields while the engine loads.
@@ -151,6 +159,14 @@ class NullPredictor:
 
     def learn(self, text: str) -> List[str]:
         return []
+
+    def learn_next(
+        self, text: str, tail: Sequence[Optional[str]] = ()
+    ) -> Tuple[List[str], Tuple[Optional[str], ...]]:
+        return [], tuple(tail)
+
+    def context_entries(self, text: str) -> Tuple[Optional[str], ...]:
+        return ()
 
     def learn_from_selection(
         self, context: str, selected_word: str, *, explicit: bool = False

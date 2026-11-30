@@ -2121,6 +2121,166 @@ class TestSentenceLearning:
         assert bridge._current_word == ""
 
 
+class TestEachWordIsLearnedOnce:
+    """A word typed once is one sighting, however long the sentence runs.
+
+    The Space branch used to re-learn the whole sentence so far, so an
+    unknown word was sighted at every later Space and promoted from a
+    single typing, and every known word and adjacent pair of a sentence
+    was counted once per Space after it.
+    """
+
+    @staticmethod
+    def _ngram(bridge: KeyboardBridge):
+        return bridge._predictor._ngram
+
+    def test_an_unknown_word_typed_once_is_one_sighting(self, bridge: KeyboardBridge):
+        _type(bridge, "zavomelo is here ")
+        ng = self._ngram(bridge)
+        assert "zavomelo" not in ng.user_vocab
+        assert ng._candidate_counts["zavomelo"] == 1
+
+    def test_clearing_user_data_forgets_the_sentence_too(self, bridge: KeyboardBridge):
+        # The remembered predecessors named the words just cleared.  The next
+        # word typed linked from them, and the save after it put a deleted
+        # word back on disk as a bigram key.
+        import json
+
+        model = bridge._predictor._model_dir / "ngram_model.json"
+        _type(bridge, "zavomelo zavomelo zavomelo ")
+        assert "zavomelo" in self._ngram(bridge).user_vocab
+        bridge.clearUserData()
+        assert bridge._sentence_tail == ()
+        assert bridge._sentence_buffer == ""
+        assert "zavomelo" not in model.read_text(encoding="utf-8")
+        _type(bridge, "today ")
+        bridge._predictor.save()
+        assert "zavomelo" not in self._ngram(bridge)._user_bigrams
+        saved = json.loads(model.read_text(encoding="utf-8"))
+        assert "zavomelo" not in json.dumps(saved)
+
+    def test_a_word_typed_three_times_in_a_row_makes_no_self_link(self, bridge: KeyboardBridge):
+        _type(bridge, "zavomelo zavomelo zavomelo ")
+        ng = self._ngram(bridge)
+        assert ng.user_vocab["zavomelo"] == 3
+        assert "zavomelo" not in ng._user_bigrams
+        assert "zavomelo zavomelo" not in ng._user_trigrams
+
+    def test_the_third_typing_promotes_it(self, bridge: KeyboardBridge):
+        for _ in range(3):
+            _type(bridge, "zavomelo is here ")
+        ng = self._ngram(bridge)
+        assert ng.user_vocab["zavomelo"] == 3
+        assert "zavomelo" not in ng._candidate_counts
+
+    def test_a_known_word_mid_sentence_gains_one(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = ng.user_vocab.get("world", 0)
+        _type(bridge, "hello world today and again ")
+        assert ng.user_vocab["world"] == before + 1
+
+    def test_an_adjacent_known_pair_gains_one(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = ng._user_bigrams.get("hello", {}).get("world", 0.0)
+        merged_before = ng.bigrams.get("hello", {}).get("world", 0)
+        _type(bridge, "hello world today and again ")
+        assert ng._user_bigrams["hello"]["world"] == before + 1
+        assert ng.bigrams["hello"]["world"] == merged_before + 1
+
+    def test_a_sentence_ended_by_a_period_counts_each_word_once(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = {w: ng.user_vocab.get(w, 0) for w in ("hello", "world", "today")}
+        bigram = ng._user_bigrams.get("world", {}).get("today", 0.0)
+        _type(bridge, "hello world today")
+        bridge.pressKey(".")
+        for w, n in before.items():
+            assert ng.user_vocab[w] == n + 1, w
+        assert ng._user_bigrams["world"]["today"] == bigram + 1
+
+    def test_a_sentence_ended_by_return_counts_each_word_once(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = {w: ng.user_vocab.get(w, 0) for w in ("hello", "world", "today")}
+        bigram = ng._user_bigrams.get("world", {}).get("today", 0.0)
+        _type(bridge, "hello world today")
+        bridge.pressSpecialKey("return")
+        for w, n in before.items():
+            assert ng.user_vocab[w] == n + 1, w
+        assert ng._user_bigrams["world"]["today"] == bigram + 1
+
+    def test_dictated_words_are_context_and_are_not_learned(self, bridge: KeyboardBridge):
+        # Spoken text does not teach the model.  Re-learning the sentence at
+        # the next Space used to teach it anyway.
+        ng = self._ngram(bridge)
+        before = {w: ng.user_vocab.get(w, 0) for w in ("hello", "world", "today")}
+        link = ng._user_bigrams.get("world", {}).get("today", 0.0)
+        bridge._insert_dictated_text("hello world")
+        _type(bridge, "today ")
+        assert ng.user_vocab.get("hello", 0) == before["hello"]
+        assert ng.user_vocab.get("world", 0) == before["world"]
+        assert ng.user_vocab["today"] == before["today"] + 1
+        assert ng._user_bigrams["world"]["today"] == link + 1  # context, though unlearned
+
+    def test_a_word_typed_before_dictation_is_still_learned(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = ng.user_vocab.get("hello", 0)
+        _type(bridge, "hello,")  # waits in the sentence for the next boundary
+        bridge._insert_dictated_text("world today")
+        assert ng.user_vocab["hello"] == before + 1
+
+    def test_a_word_before_a_comma_is_learned_once(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = ng.user_vocab.get("hello", 0)
+        _type(bridge, "hello, world today ")
+        assert ng.user_vocab["hello"] == before + 1
+
+    def test_a_tapped_pill_is_counted_once_and_is_context(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        world = ng.user_vocab.get("world", 0)
+        today = ng.user_vocab.get("today", 0)
+        hello_world = ng._user_bigrams.get("hello", {}).get("world", 0.0)
+        world_today = ng._user_bigrams.get("world", {}).get("today", 0.0)
+        _type(bridge, "hello ")
+        bridge.pressPrediction("world")
+        _type(bridge, "today ")
+        # One pill tap: the +5 boost and one reinforced edge, nothing more.
+        assert ng.user_vocab["world"] == world + ng._PILL_CLICK_WEIGHT
+        assert ng._user_bigrams["hello"]["world"] == hello_world + 1
+        # The word typed after it is linked from it, and counted once.
+        assert ng.user_vocab["today"] == today + 1
+        assert ng._user_bigrams["world"]["today"] == world_today + 1
+
+    def test_a_word_typed_before_a_comma_and_a_pill_is_not_skipped(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        before = ng.user_vocab.get("hello", 0)
+        _type(bridge, "hello,")
+        bridge.pressPrediction("world")
+        _type(bridge, "today ")
+        assert ng.user_vocab["hello"] == before + 1
+
+    def test_privacy_mode_learns_nothing(self, bridge: KeyboardBridge):
+        bridge.setPrivacyMode(True)
+        ng = self._ngram(bridge)
+        vocab = dict(ng.user_vocab)
+        candidates = dict(ng._candidate_counts)
+        bigrams = {k: dict(v) for k, v in ng._user_bigrams.items()}
+        _type(bridge, "zavomelo hello world ")
+        bridge.pressPrediction("today")
+        _type(bridge, "again")
+        bridge.pressKey(".")
+        assert dict(ng.user_vocab) == vocab
+        assert dict(ng._candidate_counts) == candidates
+        assert {k: dict(v) for k, v in ng._user_bigrams.items()} == bigrams
+
+    def test_a_tail_cut_off_by_a_reset_is_neither_learned_nor_context(self, bridge: KeyboardBridge):
+        ng = self._ngram(bridge)
+        _type(bridge, "hello wor")
+        bridge._reset_typing_context()
+        _type(bridge, "ld today ")
+        # "ld" is a tail: no link from it, and nothing carried over from "hello".
+        assert "ld" not in ng._user_bigrams
+        assert "today" not in ng._user_bigrams.get("hello", {})
+
+
 class TestPunctuationSpacing:
     """Smart punctuation spacing — removes space before punctuation."""
 

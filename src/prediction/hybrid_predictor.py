@@ -1018,14 +1018,41 @@ class HybridPredictor(QObject):
         if self._learning_frozen:
             return []
         new_words = self._ngram.learn(text)
+        self._after_learning(text, text)
+        return new_words
+
+    def learn_next(
+        self, text: str, tail: Sequence[Optional[str]] = ()
+    ) -> Tuple[List[str], Tuple[Optional[str], ...]]:
+        """Learn the next words of a sentence being streamed; see
+        :meth:`NgramPredictor.learn_next`.
+
+        Frozen, it learns nothing, and each word of ``text`` enters the
+        tail as ``None``: it was never accepted, so it is not a predecessor,
+        and it also stands between the words on either side of it.  Handing
+        the tail back unchanged linked the word before a freeze to the word
+        after it, two words that were never adjacent.
+        PPM is character-level and gets ``text`` alone, behind the space
+        that separated it from what came before.
+        """
+        if self._learning_frozen:
+            skipped: Tuple[Optional[str], ...] = (None,) * len(self._ngram._tokenize(text))
+            return [], (tuple(tail) + skipped)[-2:]
+        new_words, new_tail = self._ngram.learn_next(text, tail)
+        self._after_learning(text, " " + text if tail else text)
+        return new_words, new_tail
+
+    def context_entries(self, text: str) -> Tuple[Optional[str], ...]:
+        """Tail entries for words that join a sentence unlearned (reads only)."""
+        return self._ngram.context_entries(text)
+
+    def _after_learning(self, text: str, ppm_text: str) -> None:
         self._refresh_fuzzy_frequencies(self._ngram._tokenize(text))
 
         # Also train PPM model
         if self._enable_ppm:
-            self._ppm.learn_text(text)
-            self._ppm_word.learn(text)
-
-        return new_words
+            self._ppm.learn_text(ppm_text)
+            self._ppm_word.learn(ppm_text)
 
     def observe_press(self, char: str, dx: float, dy: float) -> None:
         """Record where inside its key a press landed; see ``pointer_model``.

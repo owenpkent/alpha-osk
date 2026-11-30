@@ -94,6 +94,48 @@ class TestLearnWordIsGatedByTheFreeze:
         predictor.learn_word("gizmoword")
         assert predictor._ngram.user_vocab.get("gizmoword", 0) == 5
 
+    def test_frozen_learn_next_moves_nothing_and_breaks_the_chain(
+        self, predictor: HybridPredictor
+    ) -> None:
+        _promote_to_known(predictor, "zorblatt")
+        before = predictor._ngram.user_vocab.get("zorblatt", 0)
+        bigrams = {k: dict(v) for k, v in predictor._ngram._user_bigrams.items()}
+
+        with predictor.frozen_learning():
+            result = predictor.learn_next("zorblatt", ("hello", "world"))
+
+        # The frozen word is no predecessor, and it stands between its neighbours.
+        assert result == ([], ("world", None))
+        assert predictor._ngram.user_vocab.get("zorblatt", 0) == before
+        assert {k: dict(v) for k, v in predictor._ngram._user_bigrams.items()} == bigrams
+
+    def test_the_word_after_a_freeze_does_not_link_to_the_word_before_it(
+        self, predictor: HybridPredictor
+    ) -> None:
+        # "hello", then a frozen "world", then "zorblatt": hello and zorblatt
+        # were never adjacent.  Keeping the tail through the freeze linked them.
+        _promote_to_known(predictor, "zorblatt")
+        _, tail = predictor.learn_next("hello", ())
+        assert tail == ("hello",)
+        linked = predictor._ngram._user_bigrams.get("hello", {}).get("zorblatt", 0)
+
+        with predictor.frozen_learning():
+            _, tail = predictor.learn_next("world", tail)
+        predictor.learn_next("zorblatt", tail)
+
+        assert predictor._ngram._user_bigrams.get("hello", {}).get("zorblatt", 0) == linked
+
+    def test_thawed_learn_next_still_links_and_advances_the_tail(
+        self, predictor: HybridPredictor
+    ) -> None:
+        _promote_to_known(predictor, "zorblatt")
+        predictor.learn("hello")
+
+        _, tail = predictor.learn_next("zorblatt", ("hello",))
+
+        assert predictor._ngram._user_bigrams["hello"]["zorblatt"] == 1
+        assert tail == ("hello", "zorblatt")
+
 
 class TestUnlearnWordIsGatedByTheFreeze:
     def test_frozen_unlearn_word_returns_false_and_moves_nothing(
@@ -345,6 +387,10 @@ _RECIPES = {
         lambda p: _promote_to_known(p, "zorblat"),
         lambda p: p.learn("zorblat"),
     ),
+    "learn_next": (
+        lambda p: _promote_to_known(p, "zorblat"),
+        lambda p: p.learn_next("zorblat", ("hello",)),
+    ),
     "learn_word": (None, lambda p: p.learn_word("zorblat")),
     "unlearn_word": (
         lambda p: _promote_to_known(p, "zorblat"),
@@ -408,6 +454,7 @@ def _corpus_file() -> Path:
 _MUST_FREEZE = frozenset(
     {
         "learn",
+        "learn_next",
         "learn_word",
         "unlearn_word",
         "learn_token",
@@ -489,6 +536,7 @@ _NO_RECIPE_NEEDS_FIXTURE = frozenset(
 #: signals and configuration.
 _NOT_LEARNING_STATE = frozenset(
     {
+        "context_entries",
         "autocorrectSuggested",
         "check_autocorrect",
         "enable_llm",

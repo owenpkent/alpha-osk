@@ -161,6 +161,7 @@ Full write-up: `docs/architecture/PREDICTION_NOTES.md` (section of the same name
 
 - Corpus unigrams live in `NgramPredictor._corpus_unigrams` / `_corpus_total` **and nowhere else** (never in persisted `unigrams`); scorers read them via `_effective_typing_count` / `_effective_typing_total` at `_CORPUS_PRIOR_WEIGHT`. Membership goes through `in_vocabulary` / `vocabulary()`.
 - Saving a prediction edit **whose spelling changed** calls `learn_from_selection(..., explicit=True)`; a Save that kept the spelling is one ordinary pill tap. Privacy mode and the learning freeze suppress both.
+- **Each typed word is learned once**: the bridge streams `learn_next(pending, tail)` (`_learn_sentence_tail`, marks `_sentence_learned_len` / `_sentence_tail`), never the whole sentence again. The tail carries each predecessor's entry from when it was processed, never a re-read of text (eligibility belongs to the occurrence, or a promoted word links to itself). Word by word must equal one `learn(sentence)`; pills and dictation join via `context_entries`. Tests: `TestStreamingEqualsOneShot`, `TestEachWordIsLearnedOnce`.
 - Tests: `tests/test_corpus_prior.py`.
 
 ## Prefix beam (mid-word fuzzy completion)
