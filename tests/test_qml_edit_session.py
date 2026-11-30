@@ -345,3 +345,49 @@ class TestSnippetsThenPredictionPopup:
         assert synth.send_text.called is False
         assert synth.send_key.called is False
         assert _real_warnings(warnings) == []
+
+
+class TestSavingAnEditSaysWhatHappened:
+    """`predEditPopup.saveEdit` maps the bridge's status to toast and popup."""
+
+    def _save(self, root, bridge, status):
+        popup, _field = _open_prediction_popup(root, "hello")
+        if status == "ok":
+            ctx = patch.object(bridge, "_settle_delivery", return_value=None)
+        elif status == "withheld":
+            ctx = patch.object(bridge, "_input_withheld", return_value=True)
+        else:
+            ctx = patch.object(bridge, "_settle_delivery", return_value="unknown")
+        with ctx:
+            from PySide6.QtQml import QQmlEngine, QQmlExpression
+
+            expr = QQmlExpression(
+                QQmlEngine.contextForObject(popup), popup, 'saveEdit("hello", "Hello")'
+            )
+            closes, _undefined = expr.evaluate()
+        _pump()
+        return popup, closes
+
+    def _opened(self, root, name):
+        return root.findChild(QObject, name).property("opened")
+
+    def test_ok_flashes_saved_and_closes(self, qml_root) -> None:
+        root, _w, bridge, _s = qml_root
+        popup, closes = self._save(root, bridge, "ok")
+        assert closes is True
+        assert self._opened(root, "editSavedToast") is True
+        assert self._opened(root, "snippetProblemToast") is not True
+
+    def test_withheld_flashes_the_problem_and_stays_open(self, qml_root) -> None:
+        root, _w, bridge, _s = qml_root
+        popup, closes = self._save(root, bridge, "withheld")
+        assert closes is False
+        assert self._opened(root, "snippetProblemToast") is True
+        assert self._opened(root, "editSavedToast") is not True
+
+    def test_unknown_flashes_the_problem_and_closes(self, qml_root) -> None:
+        root, _w, bridge, _s = qml_root
+        popup, closes = self._save(root, bridge, "unknown")
+        assert closes is True
+        assert self._opened(root, "snippetProblemToast") is True
+        assert self._opened(root, "editSavedToast") is not True

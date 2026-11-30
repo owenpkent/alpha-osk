@@ -153,6 +153,7 @@ class DictationController(QObject):
         #: Decided at `start` like `_accumulate`, which it forces on.
         self._type_into_app = True
         self._record_history = False
+        self._last_draft_recorded = False
         self._pcm = bytearray()
         #: Audio captured this run whether or not history keeps it, so a
         #: failure can tell a click from a recording.
@@ -258,6 +259,7 @@ class DictationController(QObject):
             self._polish or not self._config.stream_inserts or not self._type_into_app
         )
         self._record_history = self._config.history_enabled
+        self._last_draft_recorded = False
         self._run_text = ""
         self._pcm = bytearray()
         self._audio_bytes = 0
@@ -629,7 +631,8 @@ class DictationController(QObject):
         self._set_interim("")
         self._set_state(DictationState.IDLE)
         if purpose == "write":
-            self._record(purpose, raw, result, cleaned=True)
+            # Set before the signal: the preview's failure message reads it.
+            self._last_draft_recorded = self._record(purpose, raw, result, cleaned=True)
             self._clear_run()
             self.draftReady.emit(result)
         else:
@@ -656,6 +659,7 @@ class DictationController(QObject):
             self.errorRaised.emit(f"AI cleanup failed ({_reason(reason)}). {done}")
             return
         kept = self._record(purpose, raw, raw, cleaned=False)
+        self._last_draft_recorded = kept
         self._clear_run()
         if purpose == "write":
             if kept:
@@ -724,6 +728,15 @@ class DictationController(QObject):
         for pending in (request, reprocess):
             if pending is not None:
                 pending.abort()
+
+    @property
+    def last_draft_recorded(self) -> bool:
+        """True if History kept the Write with AI run whose draft was last shown.
+
+        Read by the bridge when inserting that draft fails, so "saved in
+        History" is only ever said when it is true.  Reset at the next start.
+        """
+        return self._last_draft_recorded
 
     def _record(self, purpose: str, raw: str, result: str, *, cleaned: bool) -> bool:
         """Keep the run in history.  False when nothing was kept, whether

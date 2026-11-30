@@ -5297,6 +5297,7 @@ Window {
         // dismisses after ~1.4 s.
         Popup {
             id: editSavedToast
+            objectName: "editSavedToast"
             parent: Overlay.overlay
             x: (root.width - width) / 2
             y: 36

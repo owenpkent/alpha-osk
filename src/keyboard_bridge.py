@@ -5257,10 +5257,9 @@ class KeyboardBridge(QObject):
             message = "That phrase may not have been typed. Check the text."
         else:
             message = "Could not type that phrase."
+        # Nothing is in History yet: a run is recorded only when it finishes.
         if copied:
             message += " It was copied."
-        elif cfg.history_enabled and not self._privacy_mode:
-            message += " It is saved in History."
         self.dictationError.emit(message)
 
     def _insert_spoken_text(self, text: str) -> bool:
@@ -5399,9 +5398,9 @@ class KeyboardBridge(QObject):
         if status == "unknown":
             cfg = self._dictation_config
             message = "That draft may not have been typed. Check the text."
-            if cfg.history_enabled:
+            if self._dictation_controller().last_draft_recorded:
                 message += " It is saved in History."
-            elif not self._privacy_mode and self._copy_to_clipboard(text.strip()):
+            elif not self._privacy_mode and cfg.auto_copy and self._copy_to_clipboard(text.strip()):
                 message += " It was copied."
             self.dictationError.emit(message)
         return status

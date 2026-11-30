@@ -598,9 +598,7 @@ class TestADictatedPhraseThatCouldNotBeTyped:
             bridge._insert_dictated_text("lost words")
         assert copied.call_count == 0
         assert len(errors) == 1
-        assert errors[0].startswith("Could not type that phrase.")
-        assert "copied" not in errors[0]
-        assert "History" in errors[0]
+        assert errors == ["Could not type that phrase."]
 
     def test_privacy_mode_means_no_clipboard_write(self, rig):
         bridge, fake = rig
@@ -631,17 +629,18 @@ class TestADictatedPhraseThatCouldNotBeTyped:
 
 
 class TestADraftWhoseSendFailed:
-    def test_it_is_said_to_be_in_history_when_history_is_on(self, rig):
+    def test_it_is_said_to_be_in_history_only_when_the_run_was_kept(self, rig):
         bridge, fake = rig
         errors = []
         bridge.dictationError.connect(errors.append)
+        bridge._dictation_controller()._last_draft_recorded = True
         fake.drop_next = 1
         assert bridge.insertDictationDraft("a draft") == "unknown"
-        assert "History" in errors[0]
+        assert "saved in History" in errors[0]
 
-    def test_it_is_copied_when_history_is_off(self, rig):
+    def test_it_is_copied_when_the_run_was_not_kept(self, rig):
         bridge, fake = rig
-        bridge._dictation_config.history_enabled = False
+        bridge._dictation_controller()._last_draft_recorded = False
         errors = []
         bridge.dictationError.connect(errors.append)
         fake.drop_next = 1
@@ -649,6 +648,18 @@ class TestADraftWhoseSendFailed:
             assert bridge.insertDictationDraft("a draft") == "unknown"
         copied.assert_called_once_with("a draft")
         assert "copied" in errors[0]
+        assert "History" not in errors[0]
+
+    def test_it_is_not_copied_when_auto_copy_is_off(self, rig):
+        bridge, fake = rig
+        bridge._dictation_config.auto_copy = False
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        fake.drop_next = 1
+        with patch.object(bridge, "_copy_to_clipboard") as copied:
+            bridge.insertDictationDraft("a draft")
+        assert copied.call_count == 0
+        assert "History" not in errors[0] and "copied" not in errors[0]
 
     def test_withheld_input_keeps_the_preview_and_says_nothing(self, rig):
         bridge, fake = rig
