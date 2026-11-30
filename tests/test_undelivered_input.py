@@ -488,3 +488,60 @@ class TestATokenPillAfterALostCharacter:
             bridge.pressPrediction("gmail.com")
         assert fake.text == "owen@gmail.com"
         assert counted.call_count == 1
+
+
+class TestSpokenAndEditedTextReportDelivery:
+    """The draft preview and the edit popup learn from the return value."""
+
+    def test_a_delivered_draft_reports_success_and_is_mirrored(self, rig):
+        bridge, fake = rig
+        assert bridge.insertDictationDraft("hello there") is True
+        assert fake.text == "hello there"
+        assert bridge._context_buffer.endswith("hello there")
+
+    def test_a_lost_draft_reports_failure_and_is_not_mirrored(self, rig):
+        bridge, fake = rig
+        fake.drop_next = 1
+        assert bridge.insertDictationDraft("hello there") is False
+        assert fake.text == ""
+        assert "hello there" not in bridge._context_buffer
+
+    def test_a_dictated_phrase_that_cannot_be_typed_is_kept_and_reported(self, rig):
+        bridge, fake = rig
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        fake.withhold = True
+        with patch.object(bridge, "_copy_to_clipboard", return_value=True) as copied:
+            bridge._insert_dictated_text("lost words")
+        copied.assert_called_once_with("lost words")
+        assert len(errors) == 1
+        assert "copied" in errors[0]
+
+    def test_a_delivered_phrase_raises_no_error(self, rig):
+        bridge, fake = rig
+        errors = []
+        bridge.dictationError.connect(errors.append)
+        bridge._insert_dictated_text("fine words")
+        assert errors == []
+
+    def test_a_saved_edit_reports_true(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        assert bridge.editPrediction("hello", "Hello") is True
+
+    def test_a_lost_or_withheld_edit_reports_false(self, rig):
+        bridge, fake = rig
+        _type(bridge, "hel")
+        fake.drop_next = 1
+        assert bridge.editPrediction("hello", "Hello") is False
+        _type(bridge, "hel")
+        fake.withhold = True
+        assert bridge.editPrediction("hello", "Hello") is False
+
+    def test_a_locked_ctrl_does_not_widen_the_edit_selection(self, rig):
+        bridge, fake = rig
+        _type(bridge, "one two hel")
+        bridge.lockModifier("ctrl")
+        assert bridge.editPrediction("hello", "Hello") is True
+        assert fake.text == "one two Hello "
+        assert bridge._ctrl_locked is True

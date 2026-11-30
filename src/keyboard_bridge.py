@@ -5192,7 +5192,15 @@ class KeyboardBridge(QObject):
         while the caret sits in a password field is the thing worth
         preventing, not the typing.
         """
-        self._insert_spoken_text(text)
+        if self._insert_spoken_text(text) or not text.strip():
+            return
+        # Speech is never lost: a phrase that could not be typed (input
+        # withheld, or a send that did not arrive) is kept on the clipboard
+        # and the user is told, rather than vanishing.
+        if self._copy_to_clipboard(text.strip()):
+            self.dictationError.emit("Could not type that phrase, so it was copied instead.")
+        else:
+            self.dictationError.emit("Could not type that phrase.")
 
     def _insert_spoken_text(self, text: str) -> bool:
         """The verbatim insert behind dictated phrases and AI drafts.
@@ -5227,6 +5235,10 @@ class KeyboardBridge(QObject):
         if screen and not screen[-1].isspace() and screen[-1] not in "([{\"'":
             lead = " "
         self._send_literal_text(deferred_space + lead + phrase)
+        # A send the synthesizer could not vouch for is not on screen, so
+        # nothing is mirrored and the caller (the draft preview) keeps it.
+        if self._settle_undelivered_input():
+            return False
 
         # Mirror the insert into the on-screen model so the next-word
         # predictions that come back after dictation are built on what is
@@ -5708,6 +5720,7 @@ class KeyboardBridge(QObject):
             getattr(self, "_password_timer", None),
             getattr(self, "_foreground_timer", None),
             getattr(self, "_click_timer", None),
+            getattr(self, "_undelivered_timer", None),
         ):
             if timer is not None:
                 try:
@@ -6996,8 +7009,8 @@ class KeyboardBridge(QObject):
             cleaned = cleaned[: KeyboardBridge._MAX_EDIT_LEN].rstrip()
         return cleaned
 
-    @Slot(str, str)
-    def editPrediction(self, original: str, edited: str) -> None:
+    @Slot(str, str, result=bool)
+    def editPrediction(self, original: str, edited: str) -> bool:
         """User edited a prediction (e.g. to fix capitalization). Insert it and learn.
 
         What is learned depends on whether the spelling changed.  A Save
@@ -7011,13 +7024,16 @@ class KeyboardBridge(QObject):
         Save is an ordinary thing to do, and it must not be the one tap
         that injects a never-typed word permanently.  Casing is recorded
         either way through ``set_capitalization``.
+
+        Returns True only when the edit reached the app, so QML flashes
+        "Saved" for a real save and keeps the popup open otherwise.
         """
         # Close the same 200 ms race _press_char guards against, mirroring
         # pressPrediction.
         self._check_password_field_sync()
         self._settle_undelivered_input()
         if self._input_withheld():
-            return
+            return False
         # A structured token is not a word, and this path is word-shaped
         # throughout: it replaces `len(_current_word)` characters, which
         # is only part of the typed run (leaving "555-555-123-9999" on
@@ -7027,10 +7043,10 @@ class KeyboardBridge(QObject):
         # retyping it; the pill's context menu is suppressed for the same
         # reason (see _is_live_token_pill).
         if self._is_live_token_pill(original):
-            return
+            return False
         edited = self._sanitize_edit(edited)
         if not edited:
-            return
+            return False
         self._undoable = None
 
         # Insert the edited word (same as pressPrediction but with edited
@@ -7038,9 +7054,15 @@ class KeyboardBridge(QObject):
         # correction, so it must still reach the target app.  Sent before
         # anything is learned, so an insert the synthesizer could not vouch
         # for teaches nothing.
-        self._replace_text(len(self._current_word), edited + " ")
+        deferred_space, _ = self._begin_verbatim_insert()
+        # Same guard as pressPrediction: a locked Ctrl would turn
+        # replace_text's Shift+Left selection into Ctrl+Shift+Left.
+        with self._without_held_modifiers():
+            if deferred_space:
+                self._send_text(deferred_space)
+            self._replace_text(len(self._current_word), edited + " ")
         if self._settle_undelivered_input():
-            return
+            return False
 
         # Learn the preferred capitalization. Suppressed in privacy mode:
         # this persists into the model, same as pressPrediction's guards.
@@ -7088,6 +7110,7 @@ class KeyboardBridge(QObject):
             len(original),
             len(edited),
         )
+        return True
 
     # --- Audio Feedback ---
 

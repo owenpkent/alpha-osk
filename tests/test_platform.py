@@ -15,6 +15,17 @@ from src.platform import CURRENT_PLATFORM, get_config_dir, get_model_dir
 from src.platform.base import KeySynthesizerBase
 
 
+@pytest.fixture(autouse=True)
+def _us_layout(monkeypatch):
+    """Answer the layout probe as US, so no test shells out to ``setxkbmap``.
+
+    The layout tests below replace it again.
+    """
+    from src.platform import linux as linux_mod
+
+    monkeypatch.setattr(linux_mod, "_probe_keyboard_layout", lambda: "us")
+
+
 def _flat(units):
     """Every event of an injector burst (units of groups), in order.
 
@@ -1071,7 +1082,16 @@ class TestLinuxSelectionGroupsAndFailure:
     def test_failed_named_selection_does_not_type(self, monkeypatch):
         synth, calls = self._make("ydotool", "named", monkeypatch, fail_on=1, result=None)
         synth.replace_text(3, "hello")
-        assert [c[1] for c in calls] == ["key"]
+        # The selection, then a bare Shift tap so none is left down.
+        assert [c[1] for c in calls] == ["key", "key"]
+        assert calls[1][2:] == ["shift"]
+        assert synth.take_undelivered() is True
+
+    def test_a_long_named_selection_gets_a_longer_deadline(self, monkeypatch):
+        synth, calls = _YdotoolFixture.make("named", monkeypatch)
+        synth.replace_text(200, "x")
+        key_call = next(k for c, k in zip(calls, synth.kwargs) if c[1] == "key")
+        assert key_call["timeout"] > 2.0
 
 
 class TestLinuxYdotoolHeldShiftSurvivesTyping:
@@ -1599,8 +1619,15 @@ class TestLinuxYdotoolReportsUndeliveredInput:
         f.fail_next = 10
         f.synth.send_key("a")
         f.synth.send_text("hi")
-        f.synth.replace_text(2, "hi")
         assert f.synth.take_undelivered() is False
+
+    def test_a_failed_xdotool_selection_reports_and_types_nothing(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth._tool = "xdotool"
+        f.synth._ydotool_flavour = None
+        f.fail_next = 1
+        f.synth.replace_text(2, "hi")
+        assert f.synth.take_undelivered() is True
 
     def test_the_base_default_is_false(self):
         from tests.fake_os_keyboard import FakeOSKeyboard

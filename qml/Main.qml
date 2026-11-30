@@ -4905,8 +4905,12 @@ Window {
                     } else if (name === "return" || name === "enter") {
                         // Accept the edit
                         if (predEditField.text.trim() && keyboard) {
-                            keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim())
-                            editSavedToast.flash()
+                            if (keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim()))
+                                editSavedToast.flash()
+                            else {
+                                snippetProblemToast.flash(qsTr("Could not save that edit"))
+                                return
+                            }
                         }
                         predEditPopup.close()
                     } else if (name === "escape") {
@@ -4973,8 +4977,12 @@ Window {
 
                     onAccepted: {
                         if (text.trim() && keyboard) {
-                            keyboard.editPrediction(originalWord, text.trim())
-                            editSavedToast.flash()
+                            if (keyboard.editPrediction(originalWord, text.trim()))
+                                editSavedToast.flash()
+                            else {
+                                snippetProblemToast.flash(qsTr("Could not save that edit"))
+                                return
+                            }
                         }
                         predEditPopup.close()
                     }
@@ -5006,8 +5014,12 @@ Window {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (predEditField.text.trim() && keyboard) {
-                                keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim())
-                                editSavedToast.flash()
+                                if (keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim()))
+                                    editSavedToast.flash()
+                                else {
+                                    snippetProblemToast.flash(qsTr("Could not save that edit"))
+                                    return
+                                }
                             }
                             predEditPopup.close()
                         }

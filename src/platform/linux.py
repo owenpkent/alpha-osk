@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -322,6 +323,55 @@ _YDOTOOL_NAMED_SPECIALS: Dict[str, str] = {
 _YDOTOOL_MODIFIERS = ("ctrl", "alt", "shift", "super")
 
 
+def _first_layout(text: str) -> Optional[str]:
+    """The first layout of a comma-separated list, lowercased, or None if empty."""
+    first = text.split(",")[0].strip().lower()
+    return first or None
+
+
+def _probe_keyboard_layout() -> Optional[str]:
+    """The active keyboard layout's first name (``"us"``, ``"fr"``), or None if unknown.
+
+    Tried in order: ``XKB_DEFAULT_LAYOUT``, ``setxkbmap -query`` (X11 and
+    XWayland), ``localectl status`` ("X11 Layout:"), then GNOME's
+    ``gsettings`` input sources.  Every command is bounded by ``_run``.
+    A variant stays attached to the name (``us(intl)``, or ``us+intl`` from
+    gsettings), so dvorak, colemak and the like never equal plain ``us``.
+    """
+    env = os.environ.get("XKB_DEFAULT_LAYOUT", "")
+    if env.strip():
+        variant = os.environ.get("XKB_DEFAULT_VARIANT", "").split(",")[0].strip()
+        layout = _first_layout(env)
+        return f"{layout}({variant})" if layout and variant else layout
+
+    def _read(cmd: List[str]) -> str:
+        result = _run(cmd, capture=True)
+        return (result.stdout or "") if result and result.returncode == 0 else ""
+
+    def _from_lines(text: str, layout_key: str, variant_key: str) -> Optional[str]:
+        layout: Optional[str] = None
+        variant = ""
+        for line in text.splitlines():
+            name, _, value = line.partition(":")
+            if name.strip().lower() == layout_key:
+                layout = _first_layout(value)
+            elif name.strip().lower() == variant_key:
+                variant = value.split(",")[0].strip()
+        return f"{layout}({variant})" if layout and variant else layout
+
+    found = _from_lines(_read(["setxkbmap", "-query"]), "layout", "variant")
+    if found:
+        return found
+    found = _from_lines(_read(["localectl", "status"]), "x11 layout", "x11 variant")
+    if found:
+        return found
+    out = _read(["gsettings", "get", "org.gnome.desktop.input-sources", "sources"])
+    match = re.search(r"\(\s*'xkb'\s*,\s*'([^']+)'\s*\)", out)
+    if match:
+        return match.group(1).strip().lower()
+    return None
+
+
 def _now() -> float:
     """Monotonic seconds; its own function so a test can move the clock."""
     return time.monotonic()
@@ -436,6 +486,9 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
     # Set when ydotool input was withheld or its call failed; see
     # ``take_undelivered``.
     _undelivered: bool = False
+    # Whether the active layout is exactly US, asked once (``_layout_is_us``).
+    _us_layout: Optional[bool] = None
+    _chord_refusal_logged: bool = False
 
     def __init__(self) -> None:
         self._tool = self._detect_tool()
@@ -517,6 +570,18 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             return "raw"
         _logger.info("ydotool generation: %s keys", self._ydotool_flavour)
         return self._ydotool_flavour
+
+    def _layout_is_us(self) -> bool:
+        """True only if the first active layout is plain ``us`` (cached, lazy).
+
+        ydotool sends keycodes, which are positions on a US keyboard, so a
+        character chord is only the shortcut the user meant on a US layout.
+        Unknown counts as not US.  A failed probe is cached too: it costs up
+        to four subprocess calls and must never run per keystroke.
+        """
+        if self._us_layout is None:
+            self._us_layout = _probe_keyboard_layout() == "us"
+        return self._us_layout
 
     # ------------------------------------------------------------------ #
     #  Interface implementation
@@ -647,6 +712,16 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         if shift and "shift" not in mods:
             mods.append("shift")
         if any(m not in _YDOTOOL_MODIFIERS for m in mods):
+            return None
+        if mods and len(base) == 1 and not self._layout_is_us():
+            # The code is a US key position: off a US layout Ctrl+Z would
+            # press whatever sits there (AZERTY: Ctrl+W).  A named key
+            # (Tab, arrows, F-keys) is the same on every layout.
+            if not self._chord_refusal_logged:
+                self._chord_refusal_logged = True
+                _logger.warning(
+                    "ydotool chords on character keys are refused unless the layout is US"
+                )
             return None
         if mode == "raw":
             code = _YDOTOOL_KEYCODES.get(base)
@@ -943,6 +1018,12 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         modifiers = ("ctrl", "alt", "shift", "super")
         _logger.info("Resetting OS modifier state (defensive keyup)")
         if self._tool == "ydotool":
+            # 0.1.x cannot hold a modifier, so there is nothing to reset and
+            # no reason to warn about it at every start.
+            # The probe already ran here before this change (through
+            # ``_ydotool_modifier_argv``), so asking first moves nothing.
+            if self._ydotool_mode() != "raw":
+                return
             # One call: ydotool 1.x pays a delay per event, not per process.
             argv = self._ydotool_modifier_argv(list(modifiers), False)
             if argv is not None:
@@ -1039,15 +1120,24 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             chords = ["shift+Left"] * backspace_count
             self._log_send(f"xdotool key shift+Left×{backspace_count} + type '{text}'")
             selected = self._succeeded(_run(["xdotool", "key", "--clearmodifiers", *chords]))
+            if not selected:
+                # The bridge must not learn a word that never appeared.
+                self._undelivered = True
         elif self._ydotool_mode() == "raw":
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
             selected = self._select_raw(backspace_count)
         else:
             argv = ["ydotool", "key", *["shift+left"] * backspace_count]
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
-            selected = self._succeeded(_run(argv))
+            # One call carries every chord, each about four events at 0.1.x's
+            # pace, so the default 2 s would kill a long selection half way.
+            selected = self._succeeded(
+                _run(argv, timeout=_deadline(backspace_count, _PER_CHAR_RAW_S))
+            )
             if not selected:
                 self._undelivered = True
+                # A kill mid-chord can leave Shift down; a bare tap puts it up.
+                _run(["ydotool", "key", "shift"])
         if not selected:
             # Typing now would insert beside the old text instead of over it.
             _logger.error("Selecting the text to replace failed; replacement not typed")
