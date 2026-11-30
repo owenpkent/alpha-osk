@@ -930,6 +930,13 @@ class KeyboardBridge(QObject):
         # pill bar for ever after.  See _take_lost_prefix.
         self._word_prefix_lost = False
         self._sentence_buffer = ""  # Accumulates words for sentence-level learning
+        # How much of _sentence_buffer the predictor has already been given.
+        # The rest is learned at the next boundary, with the part before it
+        # as context only, so each typed word is counted exactly once.
+        self._sentence_learned_len = 0
+        # The last two predecessors of the next word, as learn_next returned
+        # them: the word, or None for an occurrence that was not accepted.
+        self._sentence_tail: Tuple[Optional[str], ...] = ()
         self._predictions: List[str] = []
         self._auto_space_after_punctuation = True
         self._auto_capitalize_after_punctuation = False
@@ -1499,6 +1506,45 @@ class KeyboardBridge(QObject):
         lost = self._word_prefix_lost
         self._word_prefix_lost = False
         return lost
+
+    def _learn_sentence_tail(self, trailing: str) -> None:
+        """Hand the predictor the words it has not seen yet, once.
+
+        ``_sentence_buffer[:_sentence_learned_len]`` is already learned; the
+        rest, plus ``trailing`` (a word still in progress that is not in
+        the buffer), is learned now through ``learn_next``, with
+        ``_sentence_tail`` as the predecessors.  Re-learning the whole
+        sentence at every Space counted each word once per later boundary,
+        so a word typed once reached the three-sighting gate and every
+        bigram was inflated.
+        """
+        buf = self._sentence_buffer
+        done = min(self._sentence_learned_len, len(buf))
+        pending = (buf[done:] + trailing).strip()
+        self._sentence_learned_len = len(buf)
+        if not pending:
+            return
+        new_words, self._sentence_tail = self._predictor.learn_next(pending, self._sentence_tail)
+        for nw in new_words:
+            self._add_debug_log(f'NEW WORD learned: "{nw}"')
+            _logger.info("New word learned (len=%d)", len(nw))
+
+    def _join_sentence_unlearned(self, text: str) -> None:
+        """Add text to the sentence as context only, never as a sighting.
+
+        A tapped pill (``learn_from_selection`` has taught it) or dictated
+        words (spoken text does not teach the model).  Typed words still
+        waiting go to the predictor first, so advancing the mark never
+        skips them; the new words are classified once, as they join.
+        """
+        self._learn_sentence_tail("")
+        self._sentence_tail = (self._sentence_tail + self._predictor.context_entries(text))[-2:]
+
+    def _note_selected_word_in_sentence(self, word: str) -> None:
+        """Record a pill-tapped word as context for the next typed one."""
+        self._join_sentence_unlearned(word)
+        self._sentence_buffer += word + " "
+        self._sentence_learned_len = len(self._sentence_buffer)
 
     def _take_deferred_space(self, prose: bool) -> Tuple[str, bool]:
         """Settle a deferred auto-space: ``(text to type, capital owed)``.
@@ -2103,21 +2149,15 @@ class KeyboardBridge(QObject):
                 # A word whose opening a reset cut away ends the sentence
                 # without joining it: it is a tail, not a word.  See
                 # _take_lost_prefix.
-                sentence = self._sentence_buffer
                 # The word before the mark is on screen, so it belongs in
                 # `_context_buffer` as it does for a comma; leaving it out made
                 # Backspace over "hello." rebuild an empty word.
                 word_before = self._current_word[:-1]
                 lost = self._take_lost_prefix()
-                if not lost:
-                    sentence += self._current_word
-                if sentence.strip():
-                    new_words = self._predictor.learn(sentence.strip())
-                    if new_words:
-                        for nw in new_words:
-                            self._add_debug_log(f'NEW WORD learned: "{nw}"')
-                            _logger.info("New word learned (len=%d)", len(nw))
+                self._learn_sentence_tail("" if lost else self._current_word)
                 self._sentence_buffer = ""
+                self._sentence_learned_len = 0
+                self._sentence_tail = ()
                 self._current_word = ""
                 self._word_typed_under_caps_lock = False
                 suppressed = self._auto_space_after_punctuation and self._suppress_auto_space(
@@ -2470,12 +2510,8 @@ class KeyboardBridge(QObject):
                     _logger.info("Learned capitalization (len=%d)", len(self._current_word))
                 self._sentence_buffer += self._current_word + " "
                 self._context_buffer += self._current_word + " "
-                # Learn bigrams/trigrams from the running sentence
-                new_words = self._predictor.learn(self._sentence_buffer.strip())
-                if new_words:
-                    for nw in new_words:
-                        self._add_debug_log(f'NEW WORD learned: "{nw}"')
-                        _logger.info("New word learned (len=%d)", len(nw))
+                # Learn this word once, with the sentence so far as context
+                self._learn_sentence_tail("")
                 # Keep context buffer bounded
                 if len(self._context_buffer) > 200:
                     self._context_buffer = self._context_buffer[-200:]
@@ -2553,13 +2589,10 @@ class KeyboardBridge(QObject):
                 self._add_debug_log(f'Word completed: "{self._current_word}"')
                 self._analytics.record_word_completed(self._current_word)
                 self._sentence_buffer += self._current_word
-            if self._sentence_buffer.strip():
-                new_words = self._predictor.learn(self._sentence_buffer.strip())
-                if new_words:
-                    for nw in new_words:
-                        self._add_debug_log(f'NEW WORD learned: "{nw}"')
-                        _logger.info("New word learned (len=%d)", len(nw))
+            self._learn_sentence_tail("")
             self._sentence_buffer = ""
+            self._sentence_learned_len = 0
+            self._sentence_tail = ()
             # Preserve context across lines (don't wipe)
             if self._current_word:
                 # The space appended here is what a later Backspace takes off.
@@ -3108,6 +3141,7 @@ class KeyboardBridge(QObject):
         # Suppressed in privacy mode: this persists into the model.
         if not self._privacy_mode:
             self._predictor.learn_from_selection(self._context_buffer, word)
+            self._note_selected_word_in_sentence(word)
 
         # Capture casing intent.  If the user typed *any* uppercase
         # letter in the prefix (right-click → shifted variant, or manual
@@ -4725,6 +4759,8 @@ class KeyboardBridge(QObject):
             self._raw_token = ""
             self._context_buffer = ""
             self._sentence_buffer = ""
+            self._sentence_learned_len = 0
+            self._sentence_tail = ()
             self._predictions = []
             self.predictionsChanged.emit([])
             self._add_debug_log(f"Imported user data from {src_path}")
@@ -5128,7 +5164,13 @@ class KeyboardBridge(QObject):
         # of it is withheld.
         if not self._privacy_mode:
             self._context_buffer = (self._context_buffer + lead + phrase)[-200:]
+            # Spoken text does not teach the model: it joins the sentence as
+            # already learned, so the next typed word takes it as context
+            # only.  (Re-learning the whole sentence at the next Space used
+            # to teach it by accident.)  Typed text still waiting goes first.
+            self._join_sentence_unlearned(lead + phrase)
             self._sentence_buffer = (self._sentence_buffer + lead + phrase)[-200:]
+            self._sentence_learned_len = len(self._sentence_buffer)
         self._current_word = ""
         self._raw_token = ""
         self._word_typed_under_caps_lock = False
@@ -5662,7 +5704,10 @@ class KeyboardBridge(QObject):
         if not self._engine_loaded():
             return
         self._predictor.clear_user_data()
-        self._undoable = None
+        # The typing context goes with it.  `_sentence_tail` still names the
+        # words just cleared as predecessors, so the next word typed would
+        # link from them and put a deleted word back on disk as a bigram key.
+        self._reset_typing_context()
         # Save immediately so stale model files don't restore old data on
         # restart.  Guarded for the same reason savePredictionModel is:
         # save() can refuse a write, and this is the third of its three
@@ -6518,6 +6563,8 @@ class KeyboardBridge(QObject):
         self._deferred_auto_space = ""
         self._word_typed_under_caps_lock = False
         self._sentence_buffer = ""
+        self._sentence_learned_len = 0
+        self._sentence_tail = ()
         self._context_buffer = ""
         # A live snippet offer is about the text these buffers held, so it
         # goes with them.  This is also what stops an offer raised just
@@ -6905,6 +6952,7 @@ class KeyboardBridge(QObject):
             corrected = edited.lower() != original.strip().lower()
             self._predictor.learn_from_selection(self._context_buffer, edited, explicit=corrected)
             self._predictor.set_capitalization(edited, edited)
+            self._note_selected_word_in_sentence(edited)
 
         # Insert the edited word (same as pressPrediction but with edited
         # text). Not gated: the user explicitly typed and saved this

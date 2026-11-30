@@ -575,6 +575,140 @@ class TestFragmentFilter:
         assert p.user_vocab.get("zephyrish", 0) > 0
 
 
+def _learned_state(p: NgramPredictor) -> dict:
+    """Every table a learn() call can touch, as plain comparable data."""
+    return {
+        "unigrams": dict(p.unigrams),
+        "user_vocab": dict(p.user_vocab),
+        "user_total": p._user_total,
+        "total_words": p.total_words,
+        "candidates": dict(p._candidate_counts),
+        "bigrams": {k: dict(v) for k, v in p.bigrams.items()},
+        "trigrams": {k: dict(v) for k, v in p.trigrams.items()},
+        "user_bigrams": {k: dict(v) for k, v in p._user_bigrams.items()},
+        "user_trigrams": {k: dict(v) for k, v in p._user_trigrams.items()},
+    }
+
+
+def _stream(p: NgramPredictor, sentence: str) -> list:
+    """Feed a sentence word by word through ``learn_next``; return the new words."""
+    tail: tuple = ()
+    new: list = []
+    for word in sentence.split():
+        got, tail = p.learn_next(word, tail)
+        new += got
+    return new
+
+
+class TestLearnNext:
+    """``learn_next``: a word is counted once, its predecessors only link."""
+
+    def test_the_predecessor_is_not_counted_again(self):
+        p = NgramPredictor()
+        p.learn("hello")
+        before_hello = p.user_vocab["hello"]
+        p.learn_next("world", p.context_entries("hello"))
+        assert p.user_vocab["hello"] == before_hello
+        assert p.user_vocab["world"] == 1
+
+    def test_one_bigram_is_added(self):
+        p = NgramPredictor()
+        p.learn("hello")
+        p.learn_next("world", p.context_entries("hello"))
+        assert p._user_bigrams["hello"]["world"] == 1
+        assert p.bigrams["hello"]["world"] >= 1
+        assert not p._user_trigrams
+
+    def test_two_predecessors_add_exactly_one_trigram(self):
+        p = NgramPredictor()
+        p.learn("hello world")
+        p.learn_next("today", p.context_entries("hello world"))
+        assert p._user_trigrams["hello world"]["today"] == 1
+        assert sum(len(v) for v in p._user_trigrams.values()) == 1
+        assert p._user_bigrams["world"]["today"] == 1
+
+    def test_only_the_last_two_entries_are_used(self):
+        p = NgramPredictor()
+        p.learn("hello world today")
+        p.learn_next("again", p.context_entries("hello world today"))
+        assert p._user_trigrams["world today"]["again"] == 1
+        assert "again" not in p._user_trigrams.get("hello world", {})
+
+    def test_an_unknown_predecessor_makes_no_link(self):
+        p = NgramPredictor()
+        p.learn("hello")
+        assert p.context_entries("zavomelo hello") == (None, "hello")
+        p.learn_next("world", p.context_entries("zavomelo"))
+        assert "zavomelo" not in p._user_bigrams
+        p.learn_next("today", p.context_entries("zavomelo hello"))
+        assert p._user_bigrams["hello"]["today"] == 1
+        assert not p._user_trigrams
+
+    def test_the_new_tail_is_the_last_two_entries(self):
+        p = NgramPredictor()
+        _, tail = p.learn_next("hello world today", ())
+        assert tail == ("hello", "world", "today")[-2:]
+        _, tail = p.learn_next("zavomelo", tail)
+        assert tail == ("today", None)
+
+    def test_text_with_no_words_leaves_the_tail_alone(self):
+        p = NgramPredictor()
+        assert p.learn_next("--", ("hello", None)) == ([], ("hello", None))
+
+    def test_the_return_value_covers_text_only(self):
+        p = NgramPredictor()
+        got, _ = p.learn_next("world", (None, None))
+        assert got == ["world"]
+        assert p.learn_next("zavomelo", ("hello", "world"))[0] == []
+
+    def test_an_unknown_word_is_sighted_once_per_call(self):
+        p = NgramPredictor()
+        p.learn_next("zavomelo", p.context_entries("hello world"))
+        assert p._candidate_counts["zavomelo"] == 1
+        assert "zavomelo" not in p.user_vocab
+
+
+class TestStreamingEqualsOneShot:
+    """The definition of the fix: word by word equals ``learn(sentence)``."""
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "hello zavomelo world today hello world zavomelo",
+            "zavomelo zavomelo zavomelo",
+            "zavomelo zavomelo zavomelo zavomelo",
+            "zavomelo zavomelo zavomelo zavomelo zavomelo",
+            "go zavomelo now zavomelo then zavomelo home",
+        ],
+    )
+    def test_streamed_tables_equal_the_one_shot_tables(self, sentence):
+        whole, stepped = NgramPredictor(), NgramPredictor()
+        for w in ("go", "now", "then", "home"):
+            whole.learn(w)
+            stepped.learn(w)
+        expect = whole.learn(sentence)
+        got = _stream(stepped, sentence)
+        assert _learned_state(stepped) == _learned_state(whole)
+        assert got == expect
+
+    def test_three_occurrences_make_no_self_link(self):
+        p = NgramPredictor()
+        _stream(p, "zavomelo zavomelo zavomelo")
+        assert p.user_vocab["zavomelo"] == 3
+        assert "zavomelo" not in p._user_bigrams
+        assert "zavomelo" not in p.bigrams.get("zavomelo", {})
+        assert "zavomelo zavomelo" not in p._user_trigrams
+
+    def test_repeated_sentences_stay_equal(self):
+        sentence = "hello zavomelo world today"
+        whole, stepped = NgramPredictor(), NgramPredictor()
+        for _ in range(3):
+            whole.learn(sentence)
+            _stream(stepped, sentence)
+        assert _learned_state(stepped) == _learned_state(whole)
+        assert whole.user_vocab["zavomelo"] == 3
+
+
 class TestLearnFromPillClick:
     """Pill clicks must pass the same 3-sighting gate that free-typing
     does for unknown words. Otherwise a single click on a fuzzy/PPM-

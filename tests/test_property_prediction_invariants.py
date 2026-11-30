@@ -385,6 +385,9 @@ def buffer_bridge():
 
     predictor = MagicMock()
     predictor.learn.return_value = []
+    # The bridge streams words through learn_next and unpacks its answer.
+    predictor.learn_next.side_effect = lambda text, tail=(): ([], tuple(tail))
+    predictor.context_entries.return_value = ()
     predictor.record_typed_word.return_value = None
     predictor.learn_capitalization.return_value = False
     bridge._predictor = predictor

@@ -17,7 +17,20 @@ import sys
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, TypeVar, cast, overload
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    cast,
+    overload,
+)
 
 from ..atomic_write import atomic_write_json
 from .language import ENGLISH, LanguageProfile
@@ -1367,9 +1380,43 @@ class NgramPredictor:
         Returns:
             List of words that were new to user_vocab (first time learned).
         """
+        return self._learn_text(text, corpus=corpus, tail=())[0]
+
+    def learn_next(
+        self, text: str, tail: Sequence[Optional[str]] = ()
+    ) -> Tuple[List[str], Tuple[Optional[str], ...]]:
+        """Learn ``text`` as the next words of a sentence being streamed.
+
+        ``tail`` is what this method returned last time (or
+        :meth:`context_entries` for words that joined without being learned):
+        the last one or two entries of the sentence so far, each the word
+        if that occurrence was accepted when it was processed and ``None``
+        if not.  Counts and links come out exactly as one ``learn`` of the
+        whole sentence would give, because eligibility belongs to the
+        occurrence: the first two sightings of an unknown word were
+        gated when they happened, and re-reading them as known after the
+        third promoted the word would link a repetition ``learn`` never
+        accepted.  Returns ``(new words of text, new tail)``.
+        """
+        new_words, learned = self._learn_text(text, corpus=False, tail=tuple(tail))
+        return new_words, (tuple(tail) + tuple(learned))[-2:]
+
+    def context_entries(self, text: str) -> Tuple[Optional[str], ...]:
+        """Tail entries for words that join a sentence without being learned.
+
+        A tapped pill or dictated text: each word of ``text`` as it may act
+        as a predecessor now (plausible and known), else ``None``.  Counts
+        nothing.  Judged once, as the words join; unlike a typed word's
+        entry this is the only moment they are classified.
+        """
+        return tuple(self._known_for_context(w) for w in self._tokenize(text))
+
+    def _learn_text(
+        self, text: str, *, corpus: bool, tail: Sequence[Optional[str]]
+    ) -> Tuple[List[str], List[Optional[str]]]:
         words = self._tokenize(text)
         if not words:
-            return []
+            return [], []
 
         new_words: List[str] = []
         # Parallel to `words`; entry is the word iff it was accepted into
@@ -1414,7 +1461,8 @@ class NgramPredictor:
             else:
                 learned.append(None)
 
-        self._link_context(learned, base=corpus)
+        lead = list(tail)[-2:]
+        self._link_context(lead + learned, base=corpus, first=len(lead))
 
         # Periodic recency decay so old words don't dominate
         self._learn_count += 1
@@ -1422,9 +1470,16 @@ class NgramPredictor:
             self._apply_decay()
             self._learn_count = 0
 
-        return new_words
+        return new_words, learned
 
-    def _link_context(self, learned: List[Optional[str]], *, base: bool) -> None:
+    def _known_for_context(self, word: str) -> Optional[str]:
+        """``word`` if it may act as a predecessor, else None (never counted)."""
+        if not self._is_plausible_word(word):
+            return None
+        known = word in self._base_unigrams or word in self.user_vocab
+        return word if known or word in self._corpus_unigrams else None
+
+    def _link_context(self, learned: List[Optional[str]], *, base: bool, first: int = 0) -> None:
         """Record the bigram / trigram pairs of one accepted word sequence.
 
         ``learned`` is parallel to the tokenised text; a ``None`` marks a
@@ -1432,15 +1487,18 @@ class NgramPredictor:
         formed across one, so a gated fragment never seeds a context edge.
         Base pairs go straight into the merged tables; user pairs go
         through ``_bump_user_context`` so the user's share is tracked.
+        Only pairs whose last word sits at index ``first`` or later are
+        made: the words before it are context for a call that counts the
+        rest.
         """
-        for i in range(1, len(learned)):
+        for i in range(max(1, first), len(learned)):
             prev_word, curr_word = learned[i - 1], learned[i]
             if prev_word and curr_word:
                 if base:
                     self.bigrams[prev_word][curr_word] += 1
                 else:
                     self._bump_user_context(self._user_bigrams, self.bigrams, prev_word, curr_word)
-        for i in range(2, len(learned)):
+        for i in range(max(2, first), len(learned)):
             w2, w1, curr = learned[i - 2], learned[i - 1], learned[i]
             if w2 and w1 and curr:
                 key = f"{w2} {w1}"
