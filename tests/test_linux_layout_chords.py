@@ -142,8 +142,84 @@ class TestTheProbe:
     def test_gsettings_uses_the_most_recent_source(self, monkeypatch):
         synth, run = _synth(
             monkeypatch,
-            {"gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n"},
+            {
+                "gsettings:sources": "[('xkb', 'fr'), ('xkb', 'us')]\n",
+                "gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n",
+                "gsettings:per-window": "false\n",
+            },
         )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert len(_ydotool_calls(run)) == 1
+
+    def test_no_configured_sources_is_unknown_whatever_the_history(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch, {"gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n"}
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    # The reviewer's case: US selected, then removed in Settings, leaving
+    # French AZERTY alone; mru-sources can still start with us, and Ctrl+Z
+    # went out as Ctrl plus keycode 44, Ctrl+W on AZERTY.
+    def test_a_removed_us_left_in_the_history_does_not_count(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {
+                "gsettings:sources": "[('xkb', 'fr')]\n",
+                "gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n",
+                "gsettings:per-window": "false\n",
+            },
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_a_history_head_that_is_no_longer_configured_is_unknown(self, monkeypatch):
+        synth, run = _synth(
+            monkeypatch,
+            {
+                "gsettings:sources": "[('xkb', 'fr'), ('xkb', 'de')]\n",
+                "gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n",
+                "gsettings:per-window": "false\n",
+            },
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_an_ibus_source_is_counted_so_us_is_not_alone(self, monkeypatch):
+        # Dropping IBus entries before counting made this look like one US source.
+        synth, run = _synth(
+            monkeypatch,
+            {
+                "gsettings:sources": "[('xkb', 'us'), ('ibus', 'anthy')]\n",
+                "gsettings:per-window": "true\n",
+            },
+            env={"WAYLAND_DISPLAY": "wayland-0"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_a_sole_ibus_source_is_not_us(self, monkeypatch):
+        synth, run = _synth(monkeypatch, {"gsettings:sources": "[('ibus', 'anthy')]\n"})
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+
+    def test_an_environment_layout_list_falls_through_to_gnome(self, monkeypatch):
+        # us,fr is a valid keymap with French possibly active: no answer.
+        synth, run = _synth(
+            monkeypatch,
+            {
+                "gsettings:sources": "[('xkb', 'us'), ('xkb', 'fr')]\n",
+                "gsettings:mru-sources": "[('xkb', 'us'), ('xkb', 'fr')]\n",
+                "gsettings:per-window": "true\n",
+            },
+            env={"XKB_DEFAULT_LAYOUT": "us,fr", "WAYLAND_DISPLAY": "wayland-0"},
+        )
+        synth.send_key("z", modifiers=["ctrl"])
+        assert _ydotool_calls(run) == []
+        assert [c for c in run.calls if c[0] == "gsettings"]
+
+    def test_a_single_environment_layout_is_still_trusted(self, monkeypatch):
+        synth, run = _synth(monkeypatch, {}, env={"XKB_DEFAULT_LAYOUT": "us"})
         synth.send_key("z", modifiers=["ctrl"])
         assert len(_ydotool_calls(run)) == 1
 
@@ -387,6 +463,25 @@ class TestAFailedSelectionIsPutBack:
     def test_a_collapse_that_fails_leaves_the_outcome_unknown(self, monkeypatch):
         synth, run = _raw(monkeypatch, script=[0, 1, 0, 1])
         self._replace(synth)
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is False
+
+    @pytest.mark.parametrize("killed", [None, -15], ids=["timeout", "sigterm"])
+    def test_a_killed_first_group_either_way_stays_unknown(self, monkeypatch, killed):
+        synth, run = _raw(monkeypatch, script=[killed])
+        self._replace(synth, 5)
+        assert not [c for c in run.calls if f"{CODES['Right']}:1" in c]
+        assert synth.take_undelivered() is True
+        assert synth.take_nothing_delivered() is False
+
+    @pytest.mark.parametrize("tool", ["xdotool", "named"])
+    def test_a_signalled_one_call_selection_stays_unknown(self, monkeypatch, tool):
+        synth, run = _raw(monkeypatch, script=[-15])
+        if tool == "xdotool":
+            synth._tool = "xdotool"
+        else:
+            synth._ydotool_flavour = "named"
+        self._replace(synth, 5)
         assert synth.take_undelivered() is True
         assert synth.take_nothing_delivered() is False
 

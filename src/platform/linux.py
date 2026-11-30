@@ -337,10 +337,11 @@ def _probe_keyboard_layout() -> Optional[str]:
     """The ACTIVE keyboard layout (``"us"``, ``"fr"``), or None if it cannot be told.
 
     Only sources that name the active layout count.  Tried in order:
-    ``XKB_DEFAULT_LAYOUT``; GNOME's ``gsettings`` most-recently-used source
-    (the first entry is the one in use) or, with no history, a ``sources``
-    list of exactly one, except that several sources with ``per-window`` on
-    (or unreadable) are unknown, since each window keeps its own; on X11
+    ``XKB_DEFAULT_LAYOUT`` when it names one layout; GNOME's ``gsettings``:
+    a ``sources`` list of exactly one is that source, and with several the
+    most-recently-used head counts only if it is still configured and
+    ``per-window`` is off (with it on, or unreadable, each window keeps its
+    own and nothing says which); IBus sources count but are never ``us``; on X11
     only, ``setxkbmap -query`` (under Wayland it describes XWayland's own
     keymap, which can say ``us`` while the compositor
     uses another layout).  ``localectl`` is deliberately absent: it reports
@@ -351,7 +352,9 @@ def _probe_keyboard_layout() -> Optional[str]:
     bounded by ``_run``.
     """
     env = os.environ.get("XKB_DEFAULT_LAYOUT", "")
-    if env.strip():
+    # A list (``us,fr``) is a valid keymap whose active group the variable
+    # does not say, so it is no answer: the probes below are asked instead.
+    if env.strip() and "," not in env:
         variant = os.environ.get("XKB_DEFAULT_VARIANT", "").split(",")[0].strip()
         layout = _first_layout(env)
         return f"{layout}({variant})" if layout and variant else layout
@@ -360,14 +363,26 @@ def _probe_keyboard_layout() -> Optional[str]:
         result = _run(cmd, capture=True)
         return (result.stdout or "") if result and result.returncode == 0 else ""
 
-    def _gsettings(key: str) -> List[str]:
+    def _gsettings(key: str) -> List["tuple[str, str]"]:
+        """Every (type, id) source in *key*, IBus included, so a count is true."""
         out = _read(["gsettings", "get", "org.gnome.desktop.input-sources", key])
         return [
-            m.group(1).strip().lower() for m in re.finditer(r"\(\s*'xkb'\s*,\s*'([^']+)'\s*\)", out)
+            (m.group(1).strip().lower(), m.group(2).strip().lower())
+            for m in re.finditer(r"\(\s*'([^']+)'\s*,\s*'([^']+)'\s*\)", out)
         ]
+
+    def _xkb(source: "tuple[str, str]") -> Optional[str]:
+        kind, name = source
+        return name if kind == "xkb" else None
 
     def _from_gnome() -> Optional[str]:
         configured = _gsettings("sources")
+        if len(configured) == 1:
+            # The only source is the one in use, whatever the history says:
+            # removing US in Settings can leave it first in mru-sources.
+            return _xkb(configured[0])
+        if not configured:
+            return None
         if len(configured) > 1:
             # With per-window sources GNOME restores a window's own layout on
             # focus without touching mru-sources (gnome-shell 50.0
@@ -380,9 +395,10 @@ def _probe_keyboard_layout() -> Optional[str]:
             if per_window.strip() != "false":
                 return None
         recent = _gsettings("mru-sources")
-        if recent:
-            return recent[0]
-        return configured[0] if len(configured) == 1 else None
+        # The history counts only while its head is still a configured source.
+        if recent and recent[0] in configured:
+            return _xkb(recent[0])
+        return None
 
     if os.environ.get("WAYLAND_DISPLAY"):
         return _from_gnome()
@@ -787,6 +803,16 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
     @staticmethod
     def _succeeded(result: "Optional[subprocess.CompletedProcess[str]]") -> bool:
         return result is not None and result.returncode == 0
+
+    @staticmethod
+    def _may_have_run(result: "Optional[subprocess.CompletedProcess[str]]") -> bool:
+        """True if a failed call may have sent some of its events.
+
+        A timeout (``None``) or a signal (a negative return code) can stop
+        the tool part way; a positive exit is ydotool or xdotool refusing
+        before it sent anything.
+        """
+        return result is None or result.returncode < 0
 
     def _ydotool_key_argv(
         self, key_name: str, modifiers: List[str], mode: str
@@ -1234,15 +1260,16 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                     shift_up = self._succeeded(_run(["ydotool", "key", f"{shift}:0"]))
                     if not shift_up:
                         self._owed().add("shift")
-                # A group that exited non-zero never ran.  After a whole
-                # group, a selection certainly exists and Right puts it back.
-                # A first group that was killed may have sent none of its
-                # Lefts, so a Right could move the caret instead: leave it
-                # and report the outcome unknown so the user checks the text.
+                # A group that refused (a positive exit) never ran.  After a
+                # whole group, a selection certainly exists and Right puts it
+                # back.  A first group that was killed (timed out or
+                # signalled) may have sent some, all or none of its Lefts, so
+                # a Right could move the caret instead: leave it and report
+                # the outcome unknown so the user checks the text.
                 if selected_any:
                     restored = shift_up and self._collapse_selection()
                 else:
-                    restored = shift_up and result is not None
+                    restored = shift_up and not self._may_have_run(result)
                 self._mark_undelivered(nothing_sent=restored)
                 return False
             selected_any = True
@@ -1288,7 +1315,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                 # The bridge must not learn a word that never appeared.  A
                 # killed call may have selected none of its chords, so it is
                 # not collapsed (see _collapse_selection) and stays unknown.
-                self._mark_undelivered(nothing_sent=sel is not None)
+                self._mark_undelivered(nothing_sent=not self._may_have_run(sel))
         elif self._ydotool_mode() == "raw":
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
             selected = self._select_raw(backspace_count)
@@ -1303,7 +1330,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                 # A kill mid-chord can leave Shift down; a bare tap puts it up.
                 _run(["ydotool", "key", "shift"])
                 # Not collapsed, for the reason the xdotool branch gives.
-                self._mark_undelivered(nothing_sent=sel is not None)
+                self._mark_undelivered(nothing_sent=not self._may_have_run(sel))
         if not selected:
             # Typing now would insert beside the old text instead of over it.
             _logger.error("Selecting the text to replace failed; replacement not typed")

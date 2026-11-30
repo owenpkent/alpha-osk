@@ -777,13 +777,14 @@ class TestOnlyADeliveredKeystrokeIsCounted:
 class _YdotoolEditor:
     """Fake ``_run`` that plays ydotool 1.x argv into a text field with a caret.
 
-    It models only what an edit save sends: Shift (42), Left (105) and
-    Right (106) as raw events, and ``type``.  With ``kill_after_shift_down``
-    the next ``key`` call stops right after its Shift-down and reports a
-    timeout (``None``), the way a wedged daemon would.
+    It models only what typing a word and an edit save send: Shift (42),
+    Left (105), Right (106) and Space (57) as raw events, and ``type``.
+    With ``kill_after_shift_down`` the next ``key`` call stops right after
+    its Shift-down and reports a timeout (``None``), the way a wedged
+    daemon would.
     """
 
-    SHIFT, LEFT, RIGHT = "42", "105", "106"
+    SHIFT, LEFT, RIGHT, SPACE = "42", "105", "106", "57"
 
     def __init__(self, text: str = "", caret: int = 0) -> None:
         self.text = text
@@ -791,6 +792,9 @@ class _YdotoolEditor:
         self.anchor: "int | None" = None
         self.shift = False
         self.kill_after_shift_down = False
+        # Stop the next key call after this many Left presses, as a signal
+        # would: Python reports a negative return code, not a timeout.
+        self.signal_after_lefts: "int | None" = None
         self.keys: list = []
 
     def _arrow(self, step: int) -> None:
@@ -827,8 +831,15 @@ class _YdotoolEditor:
                     if self.shift and self.kill_after_shift_down:
                         self.kill_after_shift_down = False
                         return None
+                elif state == "1" and code == self.SPACE:
+                    self.__call__(["ydotool", "type", "--", " "])
                 elif state == "1" and code in (self.LEFT, self.RIGHT):
                     self._arrow(-1 if code == self.LEFT else 1)
+                    if code == self.LEFT and self.signal_after_lefts is not None:
+                        self.signal_after_lefts -= 1
+                        if self.signal_after_lefts == 0:
+                            self.signal_after_lefts = None
+                            return subprocess.CompletedProcess(cmd, -15, stdout="", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
 
@@ -875,6 +886,18 @@ class TestATimedOutSelectionLeavesTheCaretAlone:
         assert bridge.editPrediction("helo", "Hello") == "unknown"
         assert (editor.text, editor.caret, editor.anchor) == ("helo!", 4, None)
         assert not [k for k in editor.keys if f"{editor.RIGHT}:1" in k]
+        assert editor.shift is False
+
+    def test_a_signal_part_way_through_is_unknown_so_no_second_save(self, linux_rig):
+        # The reviewer's case: SIGTERM after two of four Shift+Left taps left
+        # "lo" selected and the popup offered Save again, which extended the
+        # selection and turned "keep helo!" into "keeHello !".
+        bridge, editor = linux_rig
+        _type(bridge, "keep helo")
+        assert (editor.text, editor.caret) == ("keep helo!", 9)
+        editor.signal_after_lefts = 2
+        assert bridge.editPrediction("helo", "Hello") == "unknown"
+        assert editor.text == "keep helo!"
         assert editor.shift is False
 
     def test_a_save_that_selects_still_replaces_only_the_word(self, linux_rig):
