@@ -842,8 +842,9 @@ Window {
         root.dictationEnabled ? 1 : 0, root.writeAvailable ? 1 : 0,
         (root.dictationActive && !root.writeRunPending) ? 1 : 0,
         (root.dictationActive && root.writeRunPending) ? 1 : 0,
-        // The `draft` section exists exactly while the preview is open.
-        aiDraftPopup.opened ? 1 : 0,
+        // The `draft` section exists exactly while the preview is open,
+        // and Insert leaves it once an insert's outcome is unknown.
+        aiDraftPopup.opened ? 1 : 0, aiDraftPopup.insertSpent ? 1 : 0,
         root.visibility,
         Math.round(root.x), Math.round(root.y),
         Math.round(root.width), Math.round(root.height),
@@ -4834,6 +4835,24 @@ Window {
             // Popup, not an Item, so findChild has to search by name
             // rather than by type.
             objectName: "predEditPopup"
+            // Saves the edit and says whether the popup should close.
+            // "ok" flashes Saved; "unknown" (a send failed after it started,
+            // so the word may be on screen) closes with a warning rather than
+            // invite a second, doubled save; "withheld" (nothing was typed)
+            // keeps the popup open for another try.
+            function saveEdit(original, edited) {
+                var status = keyboard.editPrediction(original, edited)
+                if (status === "ok") {
+                    editSavedToast.flash()
+                    return true
+                }
+                if (status === "unknown") {
+                    snippetProblemToast.flash(qsTr("That edit may not have been typed. Check the text."))
+                    return true
+                }
+                snippetProblemToast.flash(qsTr("Could not save that edit"))
+                return false
+            }
             parent: Overlay.overlay
             x: (root.width - width) / 2
             y: 36
@@ -4905,8 +4924,8 @@ Window {
                     } else if (name === "return" || name === "enter") {
                         // Accept the edit
                         if (predEditField.text.trim() && keyboard) {
-                            keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim())
-                            editSavedToast.flash()
+                            if (!predEditPopup.saveEdit(predEditField.originalWord, predEditField.text.trim()))
+                                return
                         }
                         predEditPopup.close()
                     } else if (name === "escape") {
@@ -4973,8 +4992,8 @@ Window {
 
                     onAccepted: {
                         if (text.trim() && keyboard) {
-                            keyboard.editPrediction(originalWord, text.trim())
-                            editSavedToast.flash()
+                            if (!predEditPopup.saveEdit(originalWord, text.trim()))
+                                return
                         }
                         predEditPopup.close()
                     }
@@ -5006,8 +5025,8 @@ Window {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (predEditField.text.trim() && keyboard) {
-                                keyboard.editPrediction(predEditField.originalWord, predEditField.text.trim())
-                                editSavedToast.flash()
+                                if (!predEditPopup.saveEdit(predEditField.originalWord, predEditField.text.trim()))
+                                    return
                             }
                             predEditPopup.close()
                         }
@@ -5279,6 +5298,7 @@ Window {
         // dismisses after ~1.4 s.
         Popup {
             id: editSavedToast
+            objectName: "editSavedToast"
             parent: Overlay.overlay
             x: (root.width - width) / 2
             y: 36
@@ -5718,9 +5738,15 @@ Window {
             closePolicy: Popup.CloseOnEscape
 
             property string draft: ""
+            // An insert failed part-way and nothing else holds the draft
+            // (History lost it or is off, and it was not copied): the
+            // preview is the only copy left, so it stays, and Insert is
+            // off because the text may already be on screen.
+            property bool insertSpent: false
 
             function show(text) {
                 aiDraftPopup.draft = text
+                aiDraftPopup.insertSpent = false
                 open()
             }
 
@@ -5736,8 +5762,16 @@ Window {
                 else close()
             }
             function insertDraft() {
-                if (keyboard && keyboard.insertDictationDraft(aiDraftPopup.draft))
+                if (!keyboard || aiDraftPopup.insertSpent) return
+                // "unknown": the text may be on screen, so the preview closes
+                // (a retry could type it twice); the bridge has already said
+                // where the draft went.  "unsaved": the same, but it went
+                // nowhere, so the preview keeps it for Copy.
+                var status = keyboard.insertDictationDraft(aiDraftPopup.draft)
+                if (status === "ok" || status === "unknown")
                     aiDraftPopup.close()
+                else if (status === "unsaved")
+                    aiDraftPopup.insertSpent = true
                 else
                     snippetProblemToast.flash(qsTr("Could not insert the draft. Close any open editor and try again."))
             }
@@ -5748,7 +5782,10 @@ Window {
                     snippetProblemToast.flash(qsTr("Could not copy the draft"))
             }
 
-            onClosed: aiDraftPopup.draft = ""
+            onClosed: {
+                aiDraftPopup.draft = ""
+                aiDraftPopup.insertSpent = false
+            }
 
             // Every colour here is the theme's: no literal hue, the same
             // rule the keys follow.  Insert wears the accent wash (walked
@@ -5816,6 +5853,10 @@ Window {
                             Layout.preferredHeight: 44
                             radius: 8
                             readonly property bool isInsert: modelData.id === "insert"
+                            // Disabled rather than hidden, so the row does not
+                            // jump; `enabled` also takes it out of the scan set.
+                            enabled: !(isInsert && aiDraftPopup.insertSpent)
+                            opacity: enabled ? 1.0 : 0.4
                             readonly property color restFill:
                                 isInsert ? root.accentKeyColor : root.themeKeyColor
                             color: draftBtnArea.containsMouse ? Qt.lighter(restFill, 1.2) : restFill

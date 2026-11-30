@@ -153,6 +153,10 @@ class DictationController(QObject):
         #: Decided at `start` like `_accumulate`, which it forces on.
         self._type_into_app = True
         self._record_history = False
+        #: History id of the draft the preview was last handed (``""``
+        #: when History did not keep it).  Set only beside `draftReady`,
+        #: never reset at `start`: the preview can stay open across runs.
+        self._last_draft_entry_id = ""
         self._pcm = bytearray()
         #: Audio captured this run whether or not history keeps it, so a
         #: failure can tell a click from a recording.
@@ -492,7 +496,7 @@ class DictationController(QObject):
         """
         if not self._record_history or len(self._pcm) < _MIN_KEPT_PCM_BYTES:
             return False
-        return self._record(self._purpose, "", "", cleaned=False)
+        return bool(self._record(self._purpose, "", "", cleaned=False))
 
     # --- timers ----------------------------------------------------------
 
@@ -629,7 +633,8 @@ class DictationController(QObject):
         self._set_interim("")
         self._set_state(DictationState.IDLE)
         if purpose == "write":
-            self._record(purpose, raw, result, cleaned=True)
+            # Set before the signal: the preview's failure message reads it.
+            self._last_draft_entry_id = self._record(purpose, raw, result, cleaned=True)
             self._clear_run()
             self.draftReady.emit(result)
         else:
@@ -669,6 +674,7 @@ class DictationController(QObject):
                 # hold it without writing to disk against the user's
                 # setting: shown there it can be read back or copied, and
                 # the message says that instead.
+                self._last_draft_entry_id = ""
                 self.draftReady.emit(raw)
                 self.errorRaised.emit(
                     f"Write with AI failed ({_reason(reason)}). "
@@ -725,18 +731,33 @@ class DictationController(QObject):
             if pending is not None:
                 pending.abort()
 
-    def _record(self, purpose: str, raw: str, result: str, *, cleaned: bool) -> bool:
-        """Keep the run in history.  False when nothing was kept, whether
-        because the setting is off or because the store refused."""
-        if not self._record_history:
+    def draft_in_history(self, draft: str) -> bool:
+        """True if History still holds *draft* as the last shown draft's entry.
+
+        Read by the bridge when inserting that draft fails, so "saved in
+        History" is only said while it is true.  Checked against the store
+        at that moment, not remembered from generation time: the preview is
+        non-modal, so the entry can be deleted (or pruned, or cleared)
+        while the draft is still on screen.
+        """
+        entry_id = self._last_draft_entry_id
+        if not entry_id or not draft.strip():
             return False
+        entry = self._history_store().get(entry_id)
+        return entry is not None and entry["result"].strip() == draft.strip()
+
+    def _record(self, purpose: str, raw: str, result: str, *, cleaned: bool) -> str:
+        """Keep the run in history.  Its id, or ``""`` when nothing was kept,
+        whether because the setting is off or because the store refused."""
+        if not self._record_history:
+            return ""
         seconds = max(0.0, time.monotonic() - self._run_started)
         store = self._history_store()
         store.limit_bytes = self._config.history_limit_mb << 20
         entry_id = store.add(purpose, raw, result, cleaned, seconds, bytes(self._pcm) or None)
         if entry_id:
             self.historyChanged.emit()
-        return bool(entry_id)
+        return entry_id
 
     def _clear_run(self) -> None:
         self._run_text = ""
