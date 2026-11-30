@@ -43,7 +43,8 @@ What the code shows (read 2026-11-28 on `main`, after 2.0.0):
   `CoInitializeEx(None, 0)` (MTA), and three cross-process calls per read:
   `GetFocusedElement`, `GetRuntimeId`, `GetCurrentPropertyValue(IsPassword)`. The element is
   released every read. No UIA event handlers. Connection and transaction timeouts are 250 ms
-  (`_UIA_CONNECTION_TIMEOUT_MS`, `_UIA_TRANSACTION_TIMEOUT_MS`). `_window_unreachable`
+  (`_UIA_CONNECTION_TIMEOUT_MS`, `_UIA_TRANSACTION_TIMEOUT_MS`). `_foreground_unreachable`
+  (the name in the revision examined; the fix renamed it `_window_unreachable`)
   skips hung windows and our own, and nothing else: the probe path has no per-process list.
 - This is the only UIA client code in `src/`. The caret poll is `GetGUIThreadInfo`, not UIA.
 
