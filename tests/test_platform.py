@@ -1227,14 +1227,14 @@ class TestLinuxYdotoolFailedReleaseIsRetried:
             ["ydotool", "type", "--escape=0", "--", "hi"],
         ]
 
-    def test_a_failed_payment_stays_owed_and_the_call_still_goes_out(self, monkeypatch):
+    def test_a_failed_payment_stays_owed_and_the_call_is_held_back(self, monkeypatch):
         f = _Flaky(monkeypatch)
         f.synth.hold_modifier("ctrl")
         f.fail_next = 1
         f.synth.release_modifier("ctrl")
         f.fail_next = 1
         f.synth.send_key("a")
-        assert f.calls[-2:] == [["ydotool", "key", "29:0"], ["ydotool", "key", "30:1", "30:0"]]
+        assert f.calls[-1] == ["ydotool", "key", "29:0"]
         assert f.owed() == {"ctrl"}
 
     def test_a_chord_naming_an_owed_modifier_does_not_press_it_and_releases_it(self, monkeypatch):
@@ -1247,15 +1247,30 @@ class TestLinuxYdotoolFailedReleaseIsRetried:
         assert f.calls[-1] == ["ydotool", "key", "46:1", "46:0", "29:0"]
         assert f.owed() == set()
 
-    def test_holding_an_owed_modifier_takes_it_back_with_no_event(self, monkeypatch):
+    def test_holding_an_owed_modifier_presses_it_again(self, monkeypatch):
+        # A restarted ydotoold has a fresh virtual device with nothing down
+        # (v1.0.4 Daemon/ydotoold.c), so "already down" cannot be assumed.
         f = _Flaky(monkeypatch)
         f.synth.hold_modifier("ctrl")
         f.fail_next = 1
         f.synth.release_modifier("ctrl")
-        n = len(f.calls)
         f.synth.hold_modifier("ctrl")
-        assert len(f.calls) == n
+        assert f.calls[-1] == ["ydotool", "key", "29:1"]
         assert (f.held(), f.owed()) == ({"ctrl"}, set())
+        f.synth.send_key("s", modifiers=["ctrl"])
+        assert f.calls[-1] == ["ydotool", "key", "31:1", "31:0"]
+        assert f.held() == {"ctrl"}
+
+    def test_a_failed_rehold_is_not_held_and_stays_owed(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth.hold_modifier("ctrl")
+        f.fail_next = 1
+        f.synth.release_modifier("ctrl")
+        f.fail_next = 1
+        f.synth.hold_modifier("ctrl")
+        assert (f.held(), f.owed()) == (set(), {"ctrl"})
+        f.synth.send_key("s", modifiers=["ctrl"])
+        assert f.calls[-1] == ["ydotool", "key", "29:1", "31:1", "31:0", "29:0"]
 
     def test_reset_keeps_an_unconfirmed_release_owed(self, monkeypatch):
         f = _Flaky(monkeypatch)
@@ -1274,6 +1289,105 @@ class TestLinuxYdotoolFailedReleaseIsRetried:
         f.synth.replace_text(1, "x")
         f.synth.release_modifier("ctrl")
         assert [c[1] for c in f.calls] == ["key", "key", "type", "key", "type", "key"]
+
+
+class TestLinuxYdotoolOwedModifierHoldsInputBack:
+    """While an unwanted modifier may still be down, ordinary input is not sent.
+
+    Regression: with Ctrl owed, a Backspace whose payment call failed was sent
+    anyway once the transport recovered, against the held Ctrl, deleting a
+    word.  Exempt: ``release_modifier`` and ``reset_modifier_state`` (they are
+    attempts to pay), ``hold_modifier`` (a key-down), and a chord that NAMES
+    the owed modifier (consistent with the device, and it ends by releasing).
+    """
+
+    def _owed_ctrl(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth.hold_modifier("ctrl")
+        f.fail_next = 1
+        f.synth.release_modifier("ctrl")
+        assert f.owed() == {"ctrl"}
+        return f
+
+    def test_a_key_is_dropped_when_the_retry_fails_but_the_key_would_succeed(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1
+        f.synth.send_key("BackSpace")
+        assert f.calls[-1] == ["ydotool", "key", "29:0"]
+        assert ["ydotool", "key", "14:1", "14:0"] not in f.calls
+
+    def test_text_is_dropped_too(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        n = len(f.calls)
+        f.fail_next = 1
+        f.synth.send_text("hi")
+        assert f.calls[n:] == [["ydotool", "key", "29:0"]]
+
+    def test_a_capital_under_a_held_shift_is_dropped_too(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth.hold_modifier("ctrl")
+        f.synth.hold_modifier("shift")
+        f.fail_next = 1
+        f.synth.release_modifier("ctrl")
+        n = len(f.calls)
+        f.fail_next = 1
+        f.synth.send_text("A")
+        assert f.calls[n:] == [["ydotool", "key", "29:0"]]
+
+    def test_a_replacement_is_dropped_whole(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        n = len(f.calls)
+        f.fail_next = 1
+        f.synth.replace_text(2, "hi")
+        assert f.calls[n:] == [["ydotool", "key", "29:0"]]
+
+    def test_when_the_retry_succeeds_the_key_goes_out(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.synth.send_key("BackSpace")
+        assert f.calls[-2:] == [["ydotool", "key", "29:0"], ["ydotool", "key", "14:1", "14:0"]]
+
+    def test_a_chord_naming_the_owed_modifier_still_goes_out_and_pays(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1
+        f.synth.send_key("c", modifiers=["ctrl"])
+        assert f.calls[-1] == ["ydotool", "key", "46:1", "46:0", "29:0"]
+        assert f.owed() == set()
+
+    def test_a_chord_naming_a_different_modifier_is_held_back(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1
+        f.synth.send_key("c", modifiers=["alt"])
+        assert f.calls[-1] == ["ydotool", "key", "29:0"]
+
+    def test_release_and_reset_still_go_out(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth.hold_modifier("ctrl")
+        f.synth.hold_modifier("alt")
+        f.fail_next = 1
+        f.synth.release_modifier("ctrl")
+        f.fail_next = 1  # the payment fails
+        f.synth.release_modifier("alt")
+        assert f.calls[-1] == ["ydotool", "key", "56:0"]
+        f.synth.reset_modifier_state()
+        assert f.calls[-1] == ["ydotool", "key", "29:0", "56:0", "42:0", "125:0"]
+        assert f.owed() == set()
+
+    def test_a_hold_still_goes_out(self, monkeypatch):
+        f = self._owed_ctrl(monkeypatch)
+        f.fail_next = 1
+        f.synth.hold_modifier("alt")
+        assert f.calls[-1] == ["ydotool", "key", "56:1"]
+        assert f.held() == {"alt"}
+
+    def test_plain_paths_cost_no_extra_call(self, monkeypatch):
+        f = _Flaky(monkeypatch)
+        f.synth.send_key("a")
+        f.synth.send_text("hi")
+        f.synth.replace_text(1, "x")
+        f.synth.hold_modifier("shift")
+        f.synth.send_text("A")
+        f.synth.release_modifier("shift")
+        assert [c[1] for c in f.calls] == ["key", "type", "key", "type", "key", "key", "key"]
 
 
 class TestLinuxTypeTimeout:

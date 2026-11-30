@@ -558,30 +558,41 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             self._owed_mods = set()
         return self._owed_mods
 
-    def _pay_debts(self) -> None:
-        """Retry the key-ups that failed earlier, before the next ydotool call.
+    def _pay_debts(self) -> bool:
+        """Retry the key-ups that failed earlier; True when none is still owed.
 
         The base contract returns nothing, so a failed release cannot be
-        reported; this heals it instead.  A failed payment leaves the debt
-        and the requested call still goes out (it most likely fails too).
-        With nothing owed this costs nothing.
+        reported; this heals it instead.  With nothing owed it costs no call.
+
+        A caller that sends ordinary input must NOT send it when this returns
+        False (``_held_back``): the device may still have an unwanted
+        modifier down, and a Backspace under a stuck Ctrl deletes a word.
+        Exempt, because each is consistent with that device state:
+        ``release_modifier`` and ``reset_modifier_state`` (they are attempts
+        to pay), ``hold_modifier`` (a key-down), and a chord that NAMES the
+        owed modifier (it ends by releasing it, which pays).
         """
         owed = self._owed()
         if not owed:
-            return
-        names = sorted(owed)
-        argv = ["ydotool", "key", *[f"{_YDOTOOL_KEYCODES[n]}:0" for n in names]]
+            return True
+        argv = ["ydotool", "key", *[f"{_YDOTOOL_KEYCODES[n]}:0" for n in sorted(owed)]]
         if self._succeeded(_run(argv)):
             owed.clear()
-        else:
-            _logger.warning("A modifier key-up is still owed to ydotool")
+            return True
+        _logger.warning("A modifier key-up is still owed to ydotool")
+        return False
 
-    def _yrun(
-        self, argv: List[str], timeout: Optional[float] = None
-    ) -> "Optional[subprocess.CompletedProcess[str]]":
-        """Run a ydotool command after paying any owed key-up."""
-        self._pay_debts()
-        return _run(argv, timeout=timeout)
+    def _repay(self, names: Set[str]) -> Set[str]:
+        """Release *names*; the ones still down afterwards."""
+        argv = ["ydotool", "key", *[f"{_YDOTOOL_KEYCODES[n]}:0" for n in sorted(names)]]
+        return set() if self._succeeded(_run(argv)) else set(names)
+
+    def _held_back(self) -> bool:
+        """Pay any debt; True (and a warning) if input must be dropped for now."""
+        if self._pay_debts():
+            return False
+        _logger.warning("Input dropped: a modifier may still be down at the device")
+        return True
 
     @staticmethod
     def _succeeded(result: "Optional[subprocess.CompletedProcess[str]]") -> bool:
@@ -675,7 +686,11 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
 
         if self._tool == "ydotool":
             mode = self._ydotool_mode()
-            self._pay_debts()
+            if not self._pay_debts():
+                named = {*mapped_mods, *(["shift"] if self._split_shift(key_name)[1] else [])}
+                if self._owed() - named:
+                    _logger.warning("Input dropped: a modifier may still be down at the device")
+                    return
             built = self._ydotool_key_argv(key_name, mapped_mods, mode)
             if built is None:
                 # Name the fact, never the key: it may be a typed letter.
@@ -792,9 +807,11 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         if self._tool != "ydotool":
             _run(argv, timeout=timeout)
             return
-        self._yrun(argv, timeout=timeout)
+        if self._held_back():
+            return
+        _run(argv, timeout=timeout)
         if "shift" in self._held():
-            self._yrun(["ydotool", "key", f"{_YDOTOOL_KEYCODES['shift']}:1"])
+            _run(["ydotool", "key", f"{_YDOTOOL_KEYCODES['shift']}:1"])
 
     def hold_modifier(self, key_name: str) -> None:
         """Send a modifier key-down so it stays held at the OS level.
@@ -827,15 +844,19 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                 else None
             )
             if argv is not None:
-                if key_name in self._owed():
-                    # Already down at the device: take it back, no event.
-                    self._owed().discard(key_name)
-                    self._held().add(key_name)
-                    return
-                self._pay_debts()
+                # Always send the key-down, owed or not: a restarted ydotoold
+                # has a fresh virtual device with nothing down (v1.0.4
+                # Daemon/ydotoold.c), and a key-down for a key already down is
+                # harmless.  Other debts are retried first (the result does
+                # not matter: a hold is a key-down and may go out).
+                others = self._owed() - {key_name}
+                if others:
+                    self._owed().difference_update(others)
+                    self._owed().update(self._repay(others))
                 self._log_send(" ".join(argv))
                 if self._succeeded(_run(argv)):
                     self._held().add(key_name)
+                    self._owed().discard(key_name)
 
     def release_modifier(self, key_name: str) -> None:
         """Send a modifier key-up to release a held modifier.
@@ -862,7 +883,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                     # Its key-up is the debt: paying it is this release.
                     self._pay_debts()
                     return
-                self._pay_debts()
+                self._pay_debts()  # best effort; the release goes out regardless
                 self._log_send(" ".join(argv))
                 if self._succeeded(_run(argv)):
                     self._held().discard(mapped)
@@ -921,6 +942,8 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         times out, will not start or exits non-zero gets a lone Shift-up so
         the target is not left with Shift down, and ends the selection.
         """
+        if self._held_back():
+            return False
         left = _YDOTOOL_KEYCODES["Left"]
         shift = _YDOTOOL_KEYCODES["shift"]
         owned = "shift" not in self._held()
@@ -931,7 +954,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
             events += [f"{left}:1", f"{left}:0"] * n
             if owned:
                 events.append(f"{shift}:0")
-            result = self._yrun(
+            result = _run(
                 ["ydotool", "key", *events], timeout=_deadline(len(events), _PER_EVENT_RAW_S)
             )
             if not self._succeeded(result):
@@ -981,7 +1004,7 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
         else:
             argv = ["ydotool", "key", *["shift+left"] * backspace_count]
             self._log_send(f"ydotool shift+Left×{backspace_count} + type '{text}'")
-            selected = self._succeeded(self._yrun(argv))
+            selected = self._succeeded(_run(argv))
         if not selected:
             # Typing now would insert beside the old text instead of over it.
             _logger.error("Selecting the text to replace failed; replacement not typed")
