@@ -30,6 +30,18 @@ out of the box. Wayland users who prefer `ydotool` can override it:
 QT_QPA_PLATFORM=wayland python run.py
 ```
 
+Whenever Qt may end up on Wayland, the app defaults
+`QT_QPA_PLATFORMTHEME=generic` when no theme is set: a `-platform wayland`
+argument (it wins over the environment), Wayland anywhere in a
+`QT_QPA_PLATFORM` list (Qt falls through to it when an earlier entry cannot
+start), or no platform named in a Wayland session (`WAYLAND_DISPLAY`, or
+`XDG_SESSION_TYPE=wayland`). The reason: on Ubuntu 26.04 GNOME, Qt's
+Wayland platform with its default (GTK) theme aborts at start with `GLib-GIO-ERROR ... does not contain a key named
+'antialiasing'`, before any window or log line (issue #276). A theme you set
+yourself, or one your desktop sets (KDE's `kde`), is kept. `xcb`, the
+default, is unaffected and keeps GTK's native file dialogs. The test suite
+applies the same rule in `tests/conftest.py`.
+
 Dictation capture does not go through `xdotool` at all: it opens the
 microphone through Qt's multimedia backend, which needs a working
 **PipeWire or PulseAudio** sound server on the host. Most desktops ship
@@ -262,6 +274,7 @@ None of the ydotool paths has been run against a real compositor from this chang
 | Bundle runs but no keys typed | `xdotool` / `ydotool` not installed on host | `sudo apt install xdotool` |
 | `Could not load the Qt platform plugin "xcb"` at launch | Qt 6.5+ needs `libxcb-cursor`, missing on the host | `sudo apt install libxcb-cursor0` (`run.py` now preflight-warns for this on X11) |
 | Window flashes and exits under Wayland | Qt picked Wayland plugin; `xdotool` is X11-only | `QT_QPA_PLATFORM=xcb ./alpha-osk` (or use `ydotool` for native Wayland) |
+| Process dies at start under Wayland with `GLib-GIO-ERROR ... 'antialiasing'` (Ubuntu 26.04 GNOME) | Qt's GTK platform theme reads a GNOME settings key that no longer exists | Fixed: the app defaults `QT_QPA_PLATFORMTHEME=generic` under Wayland. For another Qt tool, set it yourself |
 | AppImage won't run | Missing `libfuse2` on the host | `sudo apt install libfuse2` (required to mount AppImages) |
 | `libtiff.so.5` warning at build time | Qt imageformats plugin looks for it | Benign, we don't use TIFF; warning doesn't affect the bundle |
 | Real keyboard feels like Ctrl/Shift is held | Another OSK (e.g. GNOME On-Board) is still running and has its own `keydown` pinned | `killall onboard`; check with `pgrep -a onboard`. Press-and-release Ctrl/Shift on the physical keyboard to clear, or `xdotool keyup ctrl shift alt super` |

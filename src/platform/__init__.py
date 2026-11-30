@@ -50,7 +50,7 @@ import ntpath
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence
 
 if TYPE_CHECKING:
     from .base import KeySynthesizerBase
@@ -105,6 +105,56 @@ def create_key_synthesizer() -> "KeySynthesizerBase":
         raise RuntimeError(
             f"Unsupported platform: {sys.platform}. Alpha-OSK supports Linux, Windows, and macOS."
         )
+
+
+def _qt_platform_argument(argv: "Sequence[str]") -> Optional[str]:
+    """The platform a Qt command line asks for, or None.
+
+    Qt reads ``-platform <name>`` (one dash or two) from the arguments
+    handed to the application and lets it win over ``QT_QPA_PLATFORM``;
+    the last one counts (qtbase 6.11.1 ``qguiapplication.cpp``).
+    """
+    found: Optional[str] = None
+    for i, arg in enumerate(argv[:-1]):
+        if arg in ("-platform", "--platform"):
+            found = argv[i + 1]
+    return found
+
+
+def qt_platform_theme_default(
+    environ: "Mapping[str, str]", platform: str, argv: "Sequence[str]" = ()
+) -> Optional[str]:
+    """The ``QT_QPA_PLATFORMTHEME`` to set before Qt starts, or None to leave it.
+
+    On Ubuntu 26.04 GNOME, Qt's Wayland platform with the default theme
+    aborts the process at start (``GLib-GIO-ERROR``: the
+    ``org.gnome.settings-daemon.plugins.xsettings`` schema has no
+    ``antialiasing`` key any more), before a window exists, so nothing can
+    report it (issue #276).  ``generic`` starts cleanly.  Only the Wayland
+    platform is affected: ``xcb`` (the app's default) and ``offscreen``
+    start with the default theme and keep GTK's native file dialogs.
+
+    A theme the user or their desktop chose (KDE sets ``kde``) is kept.
+    Protected whenever Qt may END UP on Wayland: a ``-platform`` argument
+    in *argv* wins over ``QT_QPA_PLATFORM``; a ``;`` list counts if
+    Wayland is anywhere in it, because Qt falls through to the next entry
+    when one cannot start (``xcb;wayland`` with no XWayland); and with no
+    platform named, Qt prefers Wayland when ``WAYLAND_DISPLAY`` is set or
+    ``XDG_SESSION_TYPE`` is ``wayland`` (libwayland then tries the default
+    ``wayland-0`` socket).  Pure, so it can be tested on any OS.
+    """
+    if platform != "linux" or environ.get("QT_QPA_PLATFORMTHEME", "").strip():
+        return None
+    requested = _qt_platform_argument(argv)
+    if requested is None:
+        requested = environ.get("QT_QPA_PLATFORM", "")
+    names = [n.strip().lower() for n in requested.split(";") if n.strip()]
+    if names:
+        wayland = any(n.startswith("wayland") for n in names)
+    else:
+        session = environ.get("XDG_SESSION_TYPE", "").strip().lower()
+        wayland = bool(environ.get("WAYLAND_DISPLAY")) or session == "wayland"
+    return "generic" if wayland else None
 
 
 def get_platform_info() -> dict:

@@ -736,12 +736,18 @@ def test_the_suite_renders_qml_in_the_controls_style_the_app_ships(monkeypatch):
     style it would also start warning "does not support customization" for
     every customised control, which is how a whitelist crept in last time.
     """
+    from unittest.mock import patch
+
     from src import keyboard_app
 
     suite_style = os.environ["QT_QUICK_CONTROLS_STYLE"]
-    monkeypatch.delenv("QT_QUICK_CONTROLS_STYLE")
-    keyboard_app._setup_platform_env()
-    assert os.environ["QT_QUICK_CONTROLS_STYLE"] == suite_style
+    # patch.dict, not monkeypatch: on Linux the call also writes
+    # QT_QPA_PLATFORM (and maybe the theme), keys monkeypatch never saw, and
+    # a leaked xcb breaks the next QGuiApplication in this worker.
+    with patch.dict(os.environ):
+        os.environ.pop("QT_QUICK_CONTROLS_STYLE")
+        keyboard_app._setup_platform_env()
+        assert os.environ["QT_QUICK_CONTROLS_STYLE"] == suite_style
 
 
 def test_settings_buttons_say_why_they_are_inert_and_the_study_names_retry(pending, qapp):
