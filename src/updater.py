@@ -2,8 +2,8 @@
 Auto-updater for Alpha-OSK.
 
 Checks the GitHub Releases API for a newer signed installer, downloads
-it, **verifies its Authenticode signature against our pinned EV cert
-thumbprint**, and launches it silently.
+it, **verifies that its Authenticode signature is ours** (the pinned EV
+certificate, or a renewal of it), and launches it silently.
 
 Threat model & defences
 -----------------------
@@ -23,7 +23,10 @@ attacker host                          a spoofed host, the served exe
                                        cannot be signed by our key.
 Compromised       Authenticode pin     ``_verify_signature`` rejects
 GitHub asset                           anything not signed by SHA1
-                                       ``fc22b522...``.
+                                       ``fc22b522...`` or by a later EV
+                                       certificate issued to the same
+                                       registered company (see
+                                       ``signer_identity.py``).
 Signed-asset      Embedded-version     ``_verify_signature`` also
 rollback          pin                  requires the exe's own
                                        ``FileVersion`` to match the
@@ -62,6 +65,8 @@ require a build-pipeline / cert-rotation response.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import ctypes
 import hashlib
@@ -86,6 +91,7 @@ from urllib.parse import urlparse
 from . import update_signals, update_stage
 from .__version__ import __version__ as CURRENT_VERSION
 from .platform import powershell_path
+from .signer_identity import is_company_ev_certificate
 
 _logger = logging.getLogger("Updater")
 
@@ -117,6 +123,11 @@ GITHUB_API_URL = "https://api.github.com/repos/owenpkent/alpha-osk-releases/rele
 # Lowercase, no spaces.  Matches what ``signtool sign /sha1`` uses and
 # what ``Get-AuthenticodeSignature .Thumbprint`` returns (we normalise
 # both sides to lowercase for the compare).
+#
+# This certificate expires on 2026-12-31.  A renewal has another thumbprint,
+# so a signature that does not match this one is accepted only if it passes
+# _is_renewed_certificate.  Builds up to 2.0.0 know the thumbprint alone and
+# can never install a release signed with a renewed certificate.
 EV_CERT_SHA1_THUMBPRINT = "fc22b5221318f3f3f6b3eb2d969d7f99091557bf"
 EXPECTED_SIGNER_CN = "OK Studio Inc."
 
@@ -436,15 +447,35 @@ def _file_version_matches(file_version: str, expected_version: str) -> bool:
     return fv_head == exp_head
 
 
+def _is_renewed_certificate(subject_b64: str, policies_b64: str, machine_chain: str) -> bool:
+    """True if the signer is a renewal of our certificate, not the pinned one.
+
+    *machine_chain* says whether the certificate chains to a root trusted by
+    the whole machine.  ``Status == Valid`` also accepts a root in the current
+    user's own store, which any program that user runs can add to.  The
+    thumbprint made that harmless; an identity does not, because whoever owns
+    such a root can issue a certificate in any name.  Adding a machine root
+    takes administrator rights.
+    """
+    if machine_chain != "True":
+        return False
+    try:
+        subject = base64.b64decode(subject_b64, validate=True)
+        policies = base64.b64decode(policies_b64, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return is_company_ev_certificate(subject, policies)
+
+
 def _verify_signature(exe_path: Path, expected_version: str) -> bool:
     """Verify ``exe_path`` was signed by our EV cert AND embeds the
     version we asked to install.
 
     Uses PowerShell's ``Get-AuthenticodeSignature``, which is on every
-    supported Windows version.  Status MUST be ``Valid``, the
-    SignerCertificate's SHA1 thumbprint MUST equal our pinned value,
-    and the exe's own embedded ``FileVersion`` MUST match
-    ``expected_version``.  Anything else, unsigned, hash-mismatched,
+    supported Windows version.  Status MUST be ``Valid``, the signer
+    MUST be our pinned certificate or a renewal of it (see
+    :func:`_is_renewed_certificate`), and the exe's own embedded
+    ``FileVersion`` MUST match ``expected_version``.  Anything else, unsigned, hash-mismatched,
     untrusted root, wrong publisher, wrong embedded version, fails
     closed.
 
@@ -467,9 +498,14 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
         return False
 
     # PowerShell expression - emit a single line:
-    #     Status|Thumbprint|SubjectCN|FileVersion
+    #     Status|Thumbprint|SubjectCN|FileVersion|Subject|Policies|MachineChain
     # Using ``|`` as separator since Windows Authenticode subjects
-    # can contain commas but never pipes in our cert. The path is
+    # can contain commas but never pipes in our cert. The last three
+    # are only read for a renewed certificate, so a failure to collect
+    # them leaves them empty and never fails the check for the pinned
+    # one. Subject and Policies are base64 DER. The chain is built from
+    # the certificates inside the file, so it needs no network, and
+    # ignores expiry because Status already judged the timestamp. The path is
     # escaped for single-quoted-literal embedding (see
     # _ps_single_quote_escape) since %TEMP% paths embed the Windows
     # username, which can contain an apostrophe.
@@ -483,8 +519,23 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
         f"        -replace '^CN=', '';"
         f"}}"
         f"$fv = (Get-Item -LiteralPath '{escaped_path}').VersionInfo.FileVersion;"
-        f'Write-Output ("{{0}}|{{1}}|{{2}}|{{3}}" -f '
-        f"  $s.Status, $s.SignerCertificate.Thumbprint, $cn, $fv)"
+        f"$sub = ''; $pol = ''; $mach = 'False';"
+        f"try {{"
+        f"  $c = $s.SignerCertificate;"
+        f"  $x = 'System.Security.Cryptography.X509Certificates';"
+        f'  $certs = New-Object "$x.X509Certificate2Collection";'
+        f"  $certs.Import('{escaped_path}');"
+        f'  $chain = New-Object "$x.X509Chain" $true;'
+        f"  $chain.ChainPolicy.RevocationMode = 'NoCheck';"
+        f"  $chain.ChainPolicy.VerificationFlags = 'IgnoreNotTimeValid';"
+        f"  $chain.ChainPolicy.ExtraStore.AddRange($certs);"
+        f"  $mach = [string]$chain.Build($c);"
+        f"  $sub = [Convert]::ToBase64String($c.SubjectName.RawData);"
+        f"  $ext = $c.Extensions | Where-Object {{ $_.Oid.Value -eq '2.5.29.32' }};"
+        f"  if ($ext) {{ $pol = [Convert]::ToBase64String($ext.RawData) }};"
+        f"}} catch {{ $mach = 'False' }};"
+        f'Write-Output ("{{0}}|{{1}}|{{2}}|{{3}}|{{4}}|{{5}}|{{6}}" -f '
+        f"  $s.Status, $s.SignerCertificate.Thumbprint, $cn, $fv, $sub, $pol, $mach)"
     )
 
     try:
@@ -511,27 +562,31 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
         return False
 
     line = result.stdout.strip().splitlines()[-1] if result.stdout else ""
-    parts = line.split("|", 3)
-    if len(parts) != 4:
+    parts = line.split("|")
+    if len(parts) != 7:
         _logger.error("Unparseable signature output: %r", line)
         return False
-    status, thumbprint, signer_cn, file_version = parts
-    status = status.strip()
-    thumbprint = thumbprint.strip().lower()
-    signer_cn = signer_cn.strip()
-    file_version = file_version.strip()
+    status, thumbprint, signer_cn, file_version, subject, policies, machine_chain = (
+        part.strip() for part in parts
+    )
+    thumbprint = thumbprint.lower()
 
     if status != "Valid":
         _logger.error("Signature status is %r, not Valid", status)
         return False
     if thumbprint != EV_CERT_SHA1_THUMBPRINT.lower():
-        _logger.error(
-            "Signature thumbprint mismatch: got %s expected %s",
-            thumbprint,
-            EV_CERT_SHA1_THUMBPRINT,
-        )
-        return False
-    if signer_cn != EXPECTED_SIGNER_CN:
+        if not _is_renewed_certificate(subject, policies, machine_chain):
+            _logger.error(
+                "Signer is neither the pinned certificate (%s) nor a renewal of it: "
+                "thumbprint %s, CN %r, machine-trusted chain %s",
+                EV_CERT_SHA1_THUMBPRINT,
+                thumbprint,
+                signer_cn,
+                machine_chain,
+            )
+            return False
+        _logger.info("Signed with a renewed certificate: %s", thumbprint)
+    elif signer_cn != EXPECTED_SIGNER_CN:
         _logger.error(
             "Signer CN mismatch: got %r expected %r",
             signer_cn,
