@@ -79,7 +79,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - run: pip install mypy PySide6
+      # The pinned file, never bare `mypy PySide6`: unpinned, mypy 2.5.0
+      # landed with a new complaint and failed this required check on
+      # every pull request (2026-12-20) with no commit to main.  Same
+      # versions as check.py, and Dependabot bumps them in one place.
+      - run: pip install -r requirements-dev.txt
       - run: mypy src/ --ignore-missing-imports
       # mypy prunes `if sys.platform == "win32"` bodies as unreachable on
       # a linux runner, so the pass above type-checks the Windows half of
