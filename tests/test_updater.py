@@ -8,6 +8,7 @@ is a regression that ships arbitrary code on every user's machine.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -34,6 +35,7 @@ from src.updater import (
     check_for_update,
     is_newer,
 )
+from tests.test_signer_identity import EV_OID, OUR_POLICIES, OUR_SUBJECT, OV_OID
 
 # Captured before the autouse guard in conftest.py replaces it, so the
 # flag assertions below can inspect what would really be launched.
@@ -340,7 +342,7 @@ class TestSignatureVerification:
     def _ps_output(
         self, status: str, thumbprint: str, cn: str, file_version: str = "1.0.3.0"
     ) -> str:
-        return f"{status}|{thumbprint}|{cn}|{file_version}\n"
+        return f"{status}|{thumbprint}|{cn}|{file_version}|||False\n"
 
     @pytest.fixture
     def fake_exe(self, tmp_path):
@@ -406,6 +408,79 @@ class TestSignatureVerification:
         assert updater._verify_signature(tmp_path / "nope.exe", self.EXPECTED_VERSION) is False
 
 
+class TestARenewedCertificateIsAccepted:
+    """The pinned certificate expires on 2026-12-31. A build that accepts
+    only its thumbprint refuses every update signed after the renewal, so a
+    different thumbprint passes when the certificate is an EV one issued to
+    the same registered company and chains to a machine-trusted root."""
+
+    RENEWED = "ab" * 20
+
+    @pytest.fixture
+    def verify(self, monkeypatch, tmp_path):
+        exe = tmp_path / "installer.exe"
+        exe.write_bytes(b"MZ\x90\x00")
+        monkeypatch.setattr(updater.sys, "platform", "win32")
+
+        def _verify(
+            *,
+            status="Valid",
+            subject=OUR_SUBJECT,
+            policies=OUR_POLICIES,
+            chain="True",
+            version="1.0.3.0",
+        ):
+            fields = [
+                status,
+                self.RENEWED.upper(),
+                "OK Studio Inc.",
+                version,
+                base64.b64encode(subject).decode(),
+                base64.b64encode(policies).decode(),
+                chain,
+            ]
+            result = mock.Mock(stdout="|".join(fields) + "\n", stderr="", returncode=0)
+            monkeypatch.setattr(updater.subprocess, "run", lambda *a, **k: result)
+            return updater._verify_signature(exe, "1.0.3")
+
+        return _verify
+
+    def test_same_company_new_thumbprint(self, verify):
+        assert verify() is True
+
+    def test_another_company_is_refused(self, verify):
+        assert verify(subject=OUR_SUBJECT.replace(b"7464649", b"7464648")) is False
+
+    def test_a_certificate_that_is_not_ev_is_refused(self, verify):
+        assert verify(policies=OUR_POLICIES.replace(EV_OID, OV_OID)) is False
+
+    def test_a_root_only_this_user_trusts_is_refused(self, verify):
+        assert verify(chain="False") is False
+
+    def test_an_invalid_signature_is_refused(self, verify):
+        assert verify(status="HashMismatch") is False
+
+    def test_an_older_installer_is_still_refused(self, verify):
+        assert verify(version="1.0.2.0") is False
+
+    def test_garbage_fields_are_refused(self, verify):
+        assert verify(subject=b"", policies=b"") is False
+        assert verify(subject=b"\x30\x84\xff\xff\xff\xff") is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the real PowerShell check")
+class TestTheRealPowerShellCheck:
+    """Runs the script itself, which every other test here replaces."""
+
+    def test_a_validly_signed_file_from_someone_else_is_refused(self, caplog):
+        exe = Path(os.environ["SystemRoot"]) / "explorer.exe"
+        with caplog.at_level("ERROR", logger="Updater"):
+            assert updater._verify_signature(exe, "1.0.3") is False
+        # Refused for who signed it: the script ran and the signature is good.
+        assert "nor a renewal of it" in caplog.text
+        assert "machine-trusted chain True" in caplog.text
+
+
 class TestEmbeddedVersionPin:
     """FIX: the asset filename (`Alpha-OSK-Setup-{version}.exe`) is an
     asset *selector*, not a trust boundary. A genuinely-signed but
@@ -415,7 +490,7 @@ class TestEmbeddedVersionPin:
     signing capability) could downgrade every user silently."""
 
     def _ps_output(self, status: str, thumbprint: str, cn: str, file_version: str) -> str:
-        return f"{status}|{thumbprint}|{cn}|{file_version}\n"
+        return f"{status}|{thumbprint}|{cn}|{file_version}|||False\n"
 
     @pytest.fixture
     def fake_exe(self, tmp_path):
@@ -504,7 +579,7 @@ class TestPowerShellSingleQuoteEscaping:
         def _fake_run(cmd, **kwargs):
             captured["script"] = cmd[-1]
             return mock.Mock(
-                stdout=f"Valid|{EV_CERT_SHA1_THUMBPRINT}|OK Studio Inc.|1.0.3.0\n",
+                stdout=f"Valid|{EV_CERT_SHA1_THUMBPRINT}|OK Studio Inc.|1.0.3.0|||False\n",
                 stderr="",
                 returncode=0,
             )
