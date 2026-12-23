@@ -63,7 +63,7 @@ import logging
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from .atomic_write import atomic_write_json
+from .atomic_write import atomic_write_json, load_failed, load_succeeded
 from .platform import get_config_dir
 
 _logger = logging.getLogger("KeyActions")
@@ -427,16 +427,20 @@ class KeyActionStore:
                 return
             if self._path.stat().st_size > _MAX_FILE_BYTES:
                 _logger.warning("%s exceeds %d bytes - ignoring", _FILENAME, _MAX_FILE_BYTES)
+                load_failed(self._path)
                 return
             with open(self._path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError, RecursionError) as exc:
             _logger.warning("Failed to load key actions (%s) - none applied", exc)
+            load_failed(self._path, exc)
             return
 
         raw = data.get("actions") if isinstance(data, dict) else None
         if not isinstance(raw, dict):
+            load_failed(self._path)
             return
+        load_succeeded(self._path)
         for key, payload in raw.items():
             if key not in FUNCTION_KEYS:
                 continue

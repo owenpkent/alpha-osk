@@ -10,17 +10,94 @@ is data the user cannot recreate. Writing to a temp file in the same
 directory and renaming it into place means the swap is atomic at the
 filesystem level: a reader (or a re-launch) sees either the old file or
 the new one, never a partial one.
+
+It also keeps a failed *load* from destroying the file. Every loader falls
+back to an empty or default state when its file cannot be used, and the next
+save would then replace the user's data with that fallback. So a loader
+reports how it went, and the writers here act on it:
+
+* The file could not be opened (another program held it): it is probably
+  fine, so nothing replaces it until a load succeeds.  Saves raise
+  ``OSError``, which every store already handles.
+* The file was read but its content is damaged: it is moved aside, next to
+  the original, before the first save takes its place.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+_logger = logging.getLogger("AtomicWrite")
+
+# Stores whose last load failed, by absolute path.
+_unopened: set[str] = set()
+_damaged: set[str] = set()
+
+
+def _key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def load_succeeded(path: Path) -> None:
+    """Record that *path* was loaded, so saves may replace it."""
+    _unopened.discard(_key(path))
+    _damaged.discard(_key(path))
+
+
+def load_failed(path: Path, error: BaseException | None = None) -> None:
+    """Record that *path* exists but could not be loaded.
+
+    An ``OSError`` means the content was never seen. Anything else, or no
+    error at all (a size cap), is a verdict on the content.
+    """
+    load_succeeded(path)
+    (_unopened if isinstance(error, OSError) else _damaged).add(_key(path))
+
+
+def damaged_copies(path: Path) -> list[Path]:
+    """The damaged versions of *path* that were moved aside."""
+    try:
+        return sorted(
+            p for p in path.parent.iterdir() if p.name.startswith(f"{path.name}.damaged-")
+        )
+    except OSError:
+        return []
+
+
+def forget_failed_load(path: Path) -> None:
+    """Let *path* be replaced and delete its damaged copies.
+
+    For when the user asks for the data to be cleared: a copy kept for
+    recovery is still their data.
+    """
+    load_succeeded(path)
+    for copy in damaged_copies(path):
+        try:
+            copy.unlink()
+        except OSError:
+            _logger.warning("Could not delete %s", copy.name, exc_info=True)
+
+
+def _protect_unloaded(path: Path) -> None:
+    """Keep the file at *path* if it was never loaded; raise if it must stay."""
+    key = _key(path)
+    if key not in _unopened and key not in _damaged:
+        return
+    if path.exists():
+        if key in _unopened:
+            raise OSError(f"{path.name} could not be opened when it was loaded, so it is kept")
+        aside = path.with_name(f"{path.name}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+        os.replace(path, aside)
+        _logger.warning("%s was damaged; kept as %s", path.name, aside.name)
+    load_succeeded(path)
 
 
 def atomic_write_text(
@@ -55,6 +132,7 @@ def atomic_write_text(
                 os.chmod(tmp_path, mode)
             except OSError:
                 pass
+        _protect_unloaded(path)
         os.replace(tmp_path, path)
     except BaseException:
         try:
@@ -82,6 +160,7 @@ def atomic_write_via(path: Path) -> Iterator[Path]:
         yield tmp_path
         with open(tmp_path, "rb+") as fh:
             os.fsync(fh.fileno())
+        _protect_unloaded(path)
         os.replace(tmp_path, path)
     except BaseException:
         try:

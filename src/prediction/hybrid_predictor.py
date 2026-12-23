@@ -23,6 +23,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QObject, Signal
 
+from ..atomic_write import forget_failed_load
 from .autocorrect import CommonMisspellings
 from .fuzzy_recognizer import FuzzyRecognizer
 from .language import ENGLISH, LanguageProfile
@@ -1266,6 +1267,14 @@ class HybridPredictor(QObject):
 
         _logger.info("Models saved")
 
+    def save_learned(self) -> bool:
+        """Save what the user taught, if any of it is new.  Returns whether it wrote.
+
+        The cheap save for a timer: the character model is left out because
+        it is trained on the shipped corpus only, so it holds nothing typed.
+        """
+        return self._ngram.save(self._model_dir / "ngram_model.json", only_if_changed=True)
+
     def reload_from_disk(self) -> None:
         """Re-read ngram + ppm models from disk and re-discover packs.
 
@@ -1535,6 +1544,7 @@ class HybridPredictor(QObject):
     def clear_user_data(self) -> None:
         """Clear all user-learned data and rebuild base dictionaries."""
         self._ngram.clear_user_data()
+        forget_failed_load(self._model_dir / "ngram_model.json")
         # Reload base dictionary and common n-grams
         self._ngram.load_base_dictionary()
         self._ngram.load_common_bigrams()

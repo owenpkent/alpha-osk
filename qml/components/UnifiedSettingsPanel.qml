@@ -1776,7 +1776,7 @@ Item {
 
                                 SettingsToggle {
                                     Layout.fillWidth: true
-                                    text: "Auto-Save on Exit"
+                                    text: "Auto-Save (while running and on exit)"
                                     checked: unifiedSettings.autoSaveOnExit
                                     onToggled: function(c) { unifiedSettings.settingChanged("autoSaveOnExit", c) }
                                 }

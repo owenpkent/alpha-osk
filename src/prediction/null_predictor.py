@@ -250,6 +250,9 @@ class NullPredictor:
     def save(self) -> None:
         return None
 
+    def save_learned(self) -> bool:
+        return False
+
     def reload_from_disk(self) -> None:
         return None
 

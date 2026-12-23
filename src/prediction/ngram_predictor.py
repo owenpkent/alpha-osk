@@ -8,6 +8,7 @@ This is the "instant" layer of the hybrid approach.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import heapq
 import itertools
 import json
@@ -32,7 +33,7 @@ from typing import (
     overload,
 )
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import atomic_write_text, load_failed, load_succeeded
 from .language import ENGLISH, LanguageProfile
 from .pointer_model import PointerModel
 from .token_predictor import TokenPredictor
@@ -159,6 +160,8 @@ class NgramPredictor:
                 the constants this class used to carry inline.
         """
         self.profile = profile
+        # Digest of the last text written, for save(only_if_changed=True).
+        self._saved_digest: Optional[bytes] = None
         # Unigram: word -> frequency (MERGED VIEW — base + user).  Kept
         # for backwards compatibility; predict() uses the split tables
         # below.  External callers (hybrid_predictor._is_valid_word) rely
@@ -2014,8 +2017,12 @@ class NgramPredictor:
             return True
         return False
 
-    def save(self, path: Path) -> None:
-        """Save model to JSON file."""
+    def save(self, path: Path, *, only_if_changed: bool = False) -> bool:
+        """Save model to JSON file.  Returns whether it was written.
+
+        *only_if_changed* skips the write when nothing was learned since
+        the last save, so a periodic save costs an idle disk nothing.
+        """
         data = {
             "unigrams": dict(self.unigrams),
             # Only the user's half of the context tables is written.  The
@@ -2041,8 +2048,15 @@ class NgramPredictor:
             "candidate_counts": dict(self._candidate_counts),
             "candidate_last_seen": dict(self._candidate_last_seen),
         }
-        atomic_write_json(path, data)
+        # A NaN is refused here for the reason atomic_write_json refuses it.
+        text = json.dumps(data, allow_nan=False)
+        digest = hashlib.blake2b(text.encode("ascii")).digest()
+        if only_if_changed and digest == self._saved_digest:
+            return False
+        atomic_write_text(path, text)
+        self._saved_digest = digest
         _logger.info("Model saved to %s", path)
+        return True
 
     # Defensive bounds on saved-model shape.  A legitimate model grown
     # through normal typing stays well under these limits; values beyond
@@ -2136,6 +2150,20 @@ class NgramPredictor:
             _logger.warning("Model file dropped %d invalid count(s) from %s.", dropped, table_name)
         return cleaned
 
+    # An antivirus scan or a backup tool can hold the file for a moment.
+    # Load runs on the engine's build thread, so waiting costs no typing.
+    _READ_ATTEMPTS = 5
+    _READ_RETRY_S = 0.2
+
+    @classmethod
+    def _read_model_file(cls, path: Path) -> bytes:
+        for _ in range(cls._READ_ATTEMPTS - 1):
+            try:
+                return path.read_bytes()
+            except PermissionError:
+                time.sleep(cls._READ_RETRY_S)
+        return path.read_bytes()
+
     def load(self, path: Path) -> None:
         """Load model from JSON file."""
         try:
@@ -2147,10 +2175,10 @@ class NgramPredictor:
                     file_size,
                     self._MAX_MODEL_FILE_BYTES,
                 )
+                load_failed(path)
                 return
 
-            with open(path) as f:
-                data = json.load(f)
+            data = json.loads(self._read_model_file(path))
 
             unigrams_raw = data.get("unigrams", {})
             if not isinstance(unigrams_raw, dict):
@@ -2162,6 +2190,7 @@ class NgramPredictor:
                     len(unigrams_raw),
                     self._MAX_UNIGRAMS,
                 )
+                load_failed(path)
                 return
             legacy_context = "user_bigrams" not in data and "bigrams" in data
             bigrams = data.get("user_bigrams", data.get("bigrams", {}))
@@ -2175,6 +2204,7 @@ class NgramPredictor:
                         label,
                         self._MAX_BIGRAMS_PREFIXES,
                     )
+                    load_failed(path)
                     return
             caps = data.get("capitalization", {})
             # The merge below now happens early enough that a malformed
@@ -2190,6 +2220,7 @@ class NgramPredictor:
                     len(caps),
                     self._MAX_CAPITALIZATIONS,
                 )
+                load_failed(path)
                 return
             # Each entry is a word and the form it is shown in, both
             # strings. A plausible key (``i``) survives the fragment strip
@@ -2331,7 +2362,9 @@ class NgramPredictor:
                 len(self.blacklist),
                 len(self.capitalization),
             )
+            load_succeeded(path)
         except Exception as e:
+            load_failed(path, e)
             _logger.warning("Failed to load model from %s: %s", path, e)
 
     def load_corpus(self, text: str) -> None:

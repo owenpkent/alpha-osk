@@ -58,7 +58,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .atomic_write import atomic_write_json
+from .atomic_write import atomic_write_json, load_failed, load_succeeded
 from .platform import get_config_dir
 
 _logger = logging.getLogger("Snippets")
@@ -179,19 +179,23 @@ class SnippetStore:
                     "snippets.json exceeds %d bytes — ignoring and reseeding",
                     _MAX_FILE_BYTES,
                 )
+                load_failed(self._path)
                 self._seed_defaults()
                 return
             with open(self._path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError, RecursionError) as exc:
             _logger.warning("Failed to load snippets (%s) — using defaults", exc)
+            load_failed(self._path, exc)
             self._seed_defaults()
             return
 
         raw = data.get("snippets") if isinstance(data, dict) else None
         if not isinstance(raw, list):
+            load_failed(self._path)
             self._seed_defaults()
             return
+        load_succeeded(self._path)
 
         cleaned: List[Dict[str, str]] = []
         for item in raw:
