@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Tuple
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .atomic_write import atomic_write_json
+from .atomic_write import atomic_write_json, load_failed, load_succeeded
 
 _logger = logging.getLogger("Analytics")
 
@@ -187,6 +187,7 @@ class TypingAnalytics(QObject):
                     "analytics.json exceeds %d bytes, ignoring and starting fresh",
                     self._MAX_STATS_FILE_BYTES,
                 )
+                load_failed(self._stats_path)
                 return
             data = json.loads(self._stats_path.read_text())
             if not isinstance(data, dict):
@@ -230,8 +231,10 @@ class TypingAnalytics(QObject):
             RecursionError,
         ) as e:
             _logger.warning("Failed to load analytics: %s", e)
+            load_failed(self._stats_path, e)
             return
 
+        load_succeeded(self._stats_path)
         self._alltime_keystrokes = keystrokes
         self._alltime_words = words
         self._alltime_predictions = predictions

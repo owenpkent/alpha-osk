@@ -6690,3 +6690,57 @@ class TestBackspaceRetractsOnlyTheBoundaryItBackspacedOver:
         bridge.pressSpecialKey("backspace")
         assert calls == []
         assert bridge._undoable is None
+
+
+class TestLearningIsSavedWhileRunning:
+    """The model used to reach disk only on quit, so a crash or a power cut
+    lost everything learned since launch."""
+
+    @pytest.fixture
+    def saves(self, bridge: KeyboardBridge, monkeypatch) -> dict:
+        calls = {"model": 0, "analytics": 0, "new": True}
+
+        def _save_learned() -> bool:
+            calls["model"] += 1
+            return calls["new"]
+
+        def _save_analytics() -> None:
+            calls["analytics"] += 1
+
+        monkeypatch.setattr(bridge._predictor, "save_learned", _save_learned)
+        monkeypatch.setattr(bridge._analytics, "save", _save_analytics)
+        return calls
+
+    def test_the_timer_runs_until_shutdown(self, bridge: KeyboardBridge, saves):
+        assert bridge._autosave_timer.isActive()
+        bridge._autosave_timer.timeout.emit()
+        assert (saves["model"], saves["analytics"]) == (1, 1)
+        bridge.shutdown()
+        assert not bridge._autosave_timer.isActive()
+
+    def test_nothing_new_writes_no_analytics(self, bridge: KeyboardBridge, saves):
+        saves["new"] = False
+        bridge._autosave_learned()
+        assert (saves["model"], saves["analytics"]) == (1, 0)
+
+    def test_the_auto_save_setting_covers_it(self, bridge: KeyboardBridge, saves):
+        bridge.setAutoSaveOnExit(False)
+        bridge._autosave_learned()
+        assert saves["model"] == 0
+
+    def test_a_failed_save_does_not_escape_the_timer(self, bridge: KeyboardBridge, monkeypatch):
+        def _full() -> bool:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(bridge._predictor, "save_learned", _full)
+        bridge._autosave_learned()
+
+    def test_the_engine_still_loading_is_left_alone(self, bridge: KeyboardBridge, saves):
+        from src.prediction.null_predictor import NullPredictor
+
+        real, bridge._predictor = bridge._predictor, NullPredictor()
+        try:
+            bridge._autosave_learned()
+        finally:
+            bridge._predictor = real
+        assert saves["model"] == saves["analytics"] == 0

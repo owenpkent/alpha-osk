@@ -40,7 +40,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import (
+    atomic_write_json,
+    damaged_copies,
+    forget_failed_load,
+    load_failed,
+    load_succeeded,
+)
 from .config import DEFAULT_HISTORY_LIMIT_MB
 
 _logger = logging.getLogger(__name__)
@@ -159,35 +165,42 @@ class DictationHistory:
             return self._entries
         entries: list[dict[str, Any]] = []
         rejected = False
+        path = self._index_path()
         try:
-            path = self._index_path()
             if path.exists():
                 if path.stat().st_size > MAX_INDEX_BYTES:
                     _logger.warning("dictation history index exceeds the size cap, ignoring it")
+                    load_failed(path)
                     rejected = True
                 else:
                     with open(path, encoding="utf-8") as fh:
                         data = json.load(fh)
                     items = data.get("entries") if isinstance(data, dict) else None
+                    if not isinstance(items, list):
+                        raise ValueError("the index holds no list of entries")
                     seen: set[str] = set()
-                    for item in items if isinstance(items, list) else []:
+                    for item in items:
                         cleaned = _clean_entry(item)
                         if cleaned is not None and cleaned["id"] not in seen:
                             seen.add(cleaned["id"])
                             entries.append(cleaned)
-        except (OSError, ValueError, RecursionError):
+                    load_succeeded(path)
+        except (OSError, ValueError, RecursionError) as exc:
             _logger.warning("dictation history index could not be read", exc_info=True)
+            load_failed(path, exc)
             entries = []
             rejected = True
         self._entries = entries[:MAX_ENTRIES]
         for entry in self._entries:
             if "audio_bytes" not in entry:
                 entry["audio_bytes"] = self._measure_audio(entry["id"])
-        if not rejected:
+        if not rejected and not damaged_copies(path):
             # An index that could not be read says nothing about which
             # recordings are owned, so sweeping "orphans" against an empty
-            # list would delete every one of them.  They are kept until an
-            # index that loads cleanly says otherwise.
+            # list would delete every one of them.  That stays true on later
+            # launches: the index that replaced it loads cleanly but lists
+            # only newer runs, so the sweep waits until the damaged copy is
+            # gone (clearing History deletes it).
             self._remove_orphans()
         return self._entries
 
@@ -437,6 +450,7 @@ class DictationHistory:
         entries = self._load()
         removed = list(entries)
         entries.clear()
+        forget_failed_load(self._index_path())
         if not self._save():
             entries.extend(removed)
             return

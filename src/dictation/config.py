@@ -39,7 +39,7 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import atomic_write_json, load_failed, load_succeeded
 
 _logger = logging.getLogger(__name__)
 
@@ -449,9 +449,17 @@ class DictationConfig:
                 data = json.load(fh)
             if not isinstance(data, dict):
                 return cfg
-        except (OSError, json.JSONDecodeError, ValueError, RecursionError):
+        except OSError as exc:
             _logger.warning("dictation.json could not be read, using defaults", exc_info=True)
+            load_failed(target, exc)
             return cfg
+        except (ValueError, RecursionError):
+            # Unlike the other stores, a damaged file is not kept: it may hold
+            # API keys, and everything in it can be entered again.
+            _logger.warning("dictation.json is damaged, using defaults", exc_info=True)
+            load_succeeded(target)
+            return cfg
+        load_succeeded(target)
 
         cfg.enabled = bool(data.get("enabled", False))
 

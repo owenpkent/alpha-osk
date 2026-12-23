@@ -465,6 +465,11 @@ _GAME_KEY_HOLD_SECONDS = 0.05
 # to the 200 ms password poll.
 _CLICK_POLL_MS = 50
 
+# How often new learning is written to disk while the keyboard runs. A save
+# holds the UI thread for tens of milliseconds and is skipped when nothing
+# was learned, so this bounds what a crash can cost without being felt.
+_AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000
+
 # How long an outside click is given to prove it moved the caret.
 #
 # The click poll sees the press up to _CLICK_POLL_MS after it happened,
@@ -1157,6 +1162,13 @@ class KeyboardBridge(QObject):
         self._click_timer.setInterval(_CLICK_POLL_MS)
         self._click_timer.timeout.connect(self._check_external_click)
         self._click_timer.start()
+
+        # The model used to be saved only on quit, so a crash or a power cut
+        # lost everything learned since launch.
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(_AUTOSAVE_INTERVAL_MS)
+        self._autosave_timer.timeout.connect(self._autosave_learned)
+        self._autosave_timer.start()
 
         # Auto-update — last fetched UpdateInfo, used by installUpdate()
         # so the QML side doesn't have to round-trip the URL/asset name
@@ -4639,6 +4651,19 @@ class KeyboardBridge(QObject):
         except Exception as exc:  # noqa: BLE001 - never break the quit path
             _logger.error("Saving the prediction model failed: %s", exc)
 
+    @Slot()
+    def _autosave_learned(self) -> None:
+        """Save new learning while running, under the same setting as on exit."""
+        if not self._auto_save_on_exit or not self._engine_loaded():
+            return
+        try:
+            written = self._predictor.save_learned()
+        except Exception as exc:  # noqa: BLE001 - a timer slot; the next tick retries
+            _logger.error("Auto-saving the prediction model failed: %s", exc)
+            return
+        if written:
+            self._save_analytics_best_effort("auto-save")
+
     # ------------------------------------------------------------------
     #  Diagnostic log (the file users attach to a bug report)
     # ------------------------------------------------------------------
@@ -4813,7 +4838,7 @@ class KeyboardBridge(QObject):
         try:
             self._analytics.save()
         except Exception as exc:  # pragma: no cover (analytics is best-effort)
-            _logger.warning("Analytics save before %s failed: %s", what, exc)
+            _logger.warning("Analytics save for %s failed: %s", what, exc)
 
     @Slot(str, result="QVariant")
     def inspectUserExport(self, src_path: str) -> dict:
@@ -5811,6 +5836,7 @@ class KeyboardBridge(QObject):
             getattr(self, "_password_timer", None),
             getattr(self, "_foreground_timer", None),
             getattr(self, "_click_timer", None),
+            getattr(self, "_autosave_timer", None),
             getattr(self, "_undelivered_timer", None),
         ):
             if timer is not None:
@@ -5944,7 +5970,7 @@ class KeyboardBridge(QObject):
 
     @Slot(bool)
     def setAutoSaveOnExit(self, enabled: bool) -> None:
-        """Toggle auto-save of prediction model when app closes."""
+        """Toggle auto-save of prediction model, on exit and every few minutes."""
         self._auto_save_on_exit = enabled
         _logger.info("Auto-save on exit: %s", enabled)
 
