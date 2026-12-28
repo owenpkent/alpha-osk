@@ -173,6 +173,31 @@ class KeySynthesizerBase(ABC):
             key_name: Modifier name (same as :meth:`hold_modifier`).
         """
 
+    def hold_key(self, key_name: str) -> bool:
+        """
+        Send a key-down event for an arbitrary key so it stays held at the OS level.
+
+        Used by game latch mode (issue #43) so a pointer user can hold
+        movement keys (WASD, arrows, space) down continuously until released
+        by a matching :meth:`release_key` call.
+
+        The default implementation is a no-op returning ``False``; backends
+        that support independent key-down / key-up override this and return
+        ``True`` only when a key-down event was actually sent.
+
+        Args:
+            key_name: Platform-neutral key name (e.g. ``"w"``, ``"Up"``, ``"space"``).
+        """
+        return False
+
+    def release_key(self, key_name: str) -> None:
+        """
+        Send a key-up event for a previously held key.
+
+        Args:
+            key_name: Platform-neutral key name (same as :meth:`hold_key`).
+        """
+
     def reset_modifier_state(self) -> None:
         """
         Defensively release Ctrl, Alt, Shift, and Super/Win at the OS level.

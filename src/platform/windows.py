@@ -1364,6 +1364,37 @@ class WindowsKeySynthesizer(KeySynthesizerBase):
             )
             self._log_send(f"release modifier {key_name} (vk=0x{vk:02X})")
 
+    def _resolve_hold_vk(self, key_name: str) -> Optional[int]:
+        """Resolve a key name to a VK code for independent key-down/key-up."""
+        if key_name in _NEVER_HELD:
+            return None
+        vk = self._resolve_vk(key_name)
+        if vk is None and len(key_name) == 1:
+            resolved = self._resolve_char_vk(key_name)
+            if resolved is not None:
+                vk = resolved[0]
+        return vk
+
+    def hold_key(self, key_name: str) -> bool:
+        """Send a scancode key-down for an arbitrary key (game latch mode)."""
+        if key_name in _NEVER_HELD:
+            return False
+        vk = self._resolve_hold_vk(key_name)
+        if vk is None:
+            _logger.warning("hold_key: unknown key name")
+            return False
+        self._inject([_atomic([self._make_vk_scancode_event(vk, key_down=True)])])
+        self._log_send(f"hold key {key_name} (vk=0x{vk:02X})")
+        return True
+
+    def release_key(self, key_name: str) -> None:
+        """Send a scancode key-up for a latched key (game latch mode)."""
+        vk = self._resolve_hold_vk(key_name)
+        if vk is None:
+            return
+        self._inject([_atomic([self._make_vk_scancode_event(vk, key_down=False)])])
+        self._log_send(f"release key {key_name} (vk=0x{vk:02X})")
+
     def _inject(
         self,
         units: Sequence[_Unit],

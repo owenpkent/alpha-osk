@@ -28,6 +28,14 @@ Item {
     // Key Colours table from Main.qml; null (the default) leaves every key
     // on `keyColor` above.  See KeyButton.role.
     property var roleColors: null
+    // Game latch mode (issue #43): held keys render with active + lockBar.
+    property var latchedKeys: []
+    property bool latchModeActive: false
+    function isKeyLatched(keyName) {
+        if (!keyName || !navPanel.latchedKeys || navPanel.latchedKeys.length === 0)
+            return false
+        return navPanel.latchedKeys.indexOf(String(keyName).toLowerCase()) !== -1
+    }
     // Hold-to-repeat timing, driven by user-tunable values in Main.qml.
     // Defaults match KeyButton.qml's hardcoded values for safety if a
     // caller doesn't pass them through.
@@ -161,6 +169,8 @@ Item {
             targetId: navPanel._scanId(1, 1)
             role: "nav"
             roleColors: navPanel.roleColors
+            isActive: navPanel.isKeyLatched("home")
+            isLocked: navPanel.isKeyLatched("home")
             onKeyPressed: keyboard.pressSpecialKey("home")
         }
         KeyButton {
@@ -176,7 +186,9 @@ Item {
             targetId: navPanel._scanId(1, 2)
             role: "nav"
             roleColors: navPanel.roleColors
-            enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+            isActive: navPanel.isKeyLatched("pageup")
+            isLocked: navPanel.isKeyLatched("pageup")
+            enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
             onKeyPressed: keyboard.pressSpecialKey("pageup")
         }
 
@@ -194,7 +206,7 @@ Item {
             targetId: navPanel._scanId(2, 0)
             role: "kill"
             roleColors: navPanel.roleColors
-            enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+            enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
             onKeyPressed: keyboard.pressSpecialKey("delete")
         }
         KeyButton {
@@ -210,6 +222,8 @@ Item {
             targetId: navPanel._scanId(2, 1)
             role: "nav"
             roleColors: navPanel.roleColors
+            isActive: navPanel.isKeyLatched("end")
+            isLocked: navPanel.isKeyLatched("end")
             onKeyPressed: keyboard.pressSpecialKey("end")
         }
         KeyButton {
@@ -225,7 +239,9 @@ Item {
             targetId: navPanel._scanId(2, 2)
             role: "nav"
             roleColors: navPanel.roleColors
-            enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+            isActive: navPanel.isKeyLatched("pagedown")
+            isLocked: navPanel.isKeyLatched("pagedown")
+            enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
             onKeyPressed: keyboard.pressSpecialKey("pagedown")
         }
 
@@ -261,7 +277,9 @@ Item {
                 targetId: navPanel._scanId(3, 1)
                 role: "nav"
                 roleColors: navPanel.roleColors
-                enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+                isActive: navPanel.isKeyLatched("up")
+                isLocked: navPanel.isKeyLatched("up")
+                enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
                 onKeyPressed: keyboard.pressSpecialKey("up")
             }
         }
@@ -283,7 +301,9 @@ Item {
             targetId: navPanel._scanId(4, 0)
             role: "nav"
             roleColors: navPanel.roleColors
-            enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+            isActive: navPanel.isKeyLatched("left")
+            isLocked: navPanel.isKeyLatched("left")
+            enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
             onKeyPressed: keyboard.pressSpecialKey("left")
         }
         KeyButton {
@@ -299,7 +319,9 @@ Item {
             targetId: navPanel._scanId(4, 1)
             role: "nav"
             roleColors: navPanel.roleColors
-            enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+            isActive: navPanel.isKeyLatched("down")
+            isLocked: navPanel.isKeyLatched("down")
+            enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
             onKeyPressed: keyboard.pressSpecialKey("down")
         }
         KeyButton {
@@ -315,7 +337,9 @@ Item {
             targetId: navPanel._scanId(4, 2)
             role: "nav"
             roleColors: navPanel.roleColors
-            enableRepeat: true; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
+            isActive: navPanel.isKeyLatched("right")
+            isLocked: navPanel.isKeyLatched("right")
+            enableRepeat: !navPanel.latchModeActive; repeatDelay: navPanel.repeatDelay; repeatInterval: navPanel.repeatInterval
             onKeyPressed: keyboard.pressSpecialKey("right")
         }
     }

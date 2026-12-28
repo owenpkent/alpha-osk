@@ -456,6 +456,38 @@ def _window_is_game(hwnd: int) -> bool:
 # normal typing keeps its zero-latency atomic injection.
 _GAME_KEY_HOLD_SECONDS = 0.05
 
+# Opposing key pairs for game latch mode: latching one key releases its
+# opposite first so a driving/movement user never holds conflicting inputs
+# (e.g. forward and reverse at the same time).
+_OPPOSING_LATCH_KEYS: Dict[str, str] = {
+    "w": "s",
+    "s": "w",
+    "a": "d",
+    "d": "a",
+    "up": "down",
+    "down": "up",
+    "left": "right",
+    "right": "left",
+}
+
+# Special keys that can be latched while game latch mode is active. Escape is
+# excluded because it acts as a panic release-all; lock/system keys and
+# text-editing keys remain discrete presses.
+_LATCHABLE_SPECIAL_KEYS = frozenset(
+    {
+        "up",
+        "down",
+        "left",
+        "right",
+        "space",
+        "tab",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+    }
+)
+
 
 # How often to ask whether the user clicked outside the keyboard. Fast on
 # purpose: the answer is paired with the pointer's *current* position, so
@@ -658,6 +690,11 @@ class KeyboardBridge(QObject):
 
     # Privacy signals
     privacyModeChanged = Signal(bool)
+
+    # Game latch mode signals (issue #43)
+    gameModeActiveChanged = Signal(bool)
+    gameLatchModeChanged = Signal(bool)
+    latchedKeysChanged = Signal(list)
 
     # Live-context signal for the language-model visualization. Fires on
     # every keystroke that changes the typing context with
@@ -1040,6 +1077,9 @@ class KeyboardBridge(QObject):
         # observes the press.  Updated by ``_check_foreground_window`` on every
         # poll, the same place ``_compat_auto_active`` is.
         self._game_auto_active = False
+        self._game_latch_mode = False
+        # Canonical lowercase latch_id -> synthesizer key name currently held down.
+        self._latched_keys: Dict[str, str] = {}
 
         # Privacy mode — suppresses prediction and learning
         self._privacy_mode = False
@@ -1930,6 +1970,7 @@ class KeyboardBridge(QObject):
         """
         if not owner:
             return
+        self.releaseAllLatchedKeys()
         self._edit_mode_active = True
         self._edit_owner = owner
         self.editOwnerChanged.emit(owner)
@@ -2080,6 +2121,20 @@ class KeyboardBridge(QObject):
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
+
+        # Game latch mode (issue #43): gated to game mode so normal typing is
+        # unaffected. Click once to hold key-down, click again to release.
+        if (
+            self._in_game_mode()
+            and self._game_latch_mode
+            and not (self._ctrl_active or self._alt_active or self._win_active)
+        ):
+            latch_id = key.lower()
+            self._latch_or_unlatch_key(latch_id, latch_id)
+            self._release_sticky_modifiers()
+            self._count_keystroke(key)
+            return
+
         if literal:
             char = key
         elif self._shift_active or self._caps_lock_active or self._pending_auto_cap:
@@ -2440,6 +2495,21 @@ class KeyboardBridge(QObject):
         self._check_password_field_sync()
         self._note_own_keystroke()
         self._play_click()
+        # Escape always clears all latched game keys before sending Escape so
+        # the user has an unconditional keyboard panic release.
+        if key_name in ("escape", "esc") and self._latched_keys:
+            self.releaseAllLatchedKeys()
+        if (
+            self._in_game_mode()
+            and self._game_latch_mode
+            and key_name in _LATCHABLE_SPECIAL_KEYS
+            and not self._chord_held()
+        ):
+            xdotool_key = self._SPECIAL_KEY_NAMES.get(key_name, key_name)
+            self._latch_or_unlatch_key(key_name, xdotool_key)
+            self._release_sticky_modifiers()
+            self._count_keystroke(key_name)
+            return
         # Every special key but a plain Backspace touches the text some other
         # way, so it ends the completion being undone; Backspace reads the
         # marker below and puts back what is left of it.
@@ -3133,6 +3203,93 @@ class KeyboardBridge(QObject):
         """Switch keyboard layer (lower, upper, numbers, symbols)."""
         self._current_layer = layer
         self.currentLayerChanged.emit(self._current_layer)
+
+    # --- Game Latch Mode (issue #43) ---
+
+    @Slot(bool)
+    def setGameLatchMode(self, enabled: bool) -> None:
+        """Enable or disable per-key latch mode for game contexts.
+
+        Turning latch mode off immediately releases every latched key so no
+        key can remain held at the OS level after the toggle is off.
+        """
+        enabled = bool(enabled)
+        if enabled == self._game_latch_mode:
+            if not enabled and self._latched_keys:
+                self.releaseAllLatchedKeys()
+            return
+        self._game_latch_mode = enabled
+        if not enabled:
+            self.releaseAllLatchedKeys()
+        self.gameLatchModeChanged.emit(self._game_latch_mode)
+
+    @Slot()
+    def toggleGameLatchMode(self) -> None:
+        """Toggle game latch mode on or off."""
+        self.setGameLatchMode(not self._game_latch_mode)
+
+    @Slot(str, result=bool)
+    def isKeyLatched(self, key_name: str) -> bool:
+        """Return True if *key_name* is currently latched down."""
+        return key_name.lower() in self._latched_keys
+
+    def _latch_or_unlatch_key(self, latch_id: str, synth_key: str) -> None:
+        """Toggle the OS key-down hold for a single key in game latch mode.
+
+        If *latch_id* is already latched, release it (key-up first, then
+        clear tracking so a failed release stays visible and retryable).
+        Otherwise release any opposing latched key first (e.g. W <-> S),
+        record the new latch, and send key-down.
+        """
+        latch_id = latch_id.lower()
+        if latch_id in self._latched_keys:
+            held_synth = self._latched_keys[latch_id]
+            self._synth.release_key(held_synth)
+            del self._latched_keys[latch_id]
+            self.latchedKeysChanged.emit(sorted(self._latched_keys.keys()))
+            return
+
+        opposite = _OPPOSING_LATCH_KEYS.get(latch_id)
+        changed = False
+        if opposite is not None and opposite in self._latched_keys:
+            opp_synth = self._latched_keys[opposite]
+            self._synth.release_key(opp_synth)
+            del self._latched_keys[opposite]
+            changed = True
+
+        if self._synth.hold_key(synth_key):
+            self._latched_keys[latch_id] = synth_key
+            changed = True
+
+        if changed:
+            self.latchedKeysChanged.emit(sorted(self._latched_keys.keys()))
+
+    @Slot()
+    def releaseAllLatchedKeys(self) -> None:
+        """Unconditionally release every latched game key at the OS level.
+
+        Safety invariant: called on panic button, Esc, focus loss, leaving
+        game mode, keyboard hide/minimize, edit-mode entry, latch-mode off,
+        and app shutdown so no OS key can ever stay stuck down.
+        """
+        if not self._latched_keys:
+            return
+        released_any = False
+        for latch_id, synth_key in list(self._latched_keys.items()):
+            try:
+                self._synth.release_key(synth_key)
+            except Exception:
+                _logger.warning("Failed to release a latched key", exc_info=True)
+                continue
+            self._latched_keys.pop(latch_id, None)
+            released_any = True
+        if released_any:
+            self.latchedKeysChanged.emit(sorted(self._latched_keys.keys()))
+
+    @Slot()
+    def onKeyboardHidden(self) -> None:
+        """Called when the OSK window is hidden or minimized."""
+        self.releaseAllLatchedKeys()
 
     @Slot(str)
     def pressPrediction(self, word: str) -> None:
@@ -4037,6 +4194,15 @@ class KeyboardBridge(QObject):
     def _get_password_detection_available(self) -> bool:
         return self._password_detection_available
 
+    def _get_game_mode_active(self) -> bool:
+        return self._in_game_mode()
+
+    def _get_game_latch_mode(self) -> bool:
+        return self._game_latch_mode
+
+    def _get_latched_keys(self) -> List[str]:
+        return sorted(self._latched_keys.keys())
+
     shiftActive = Property(bool, _get_shift_active, notify=shiftActiveChanged)
     capsLockActive = Property(bool, _get_caps_lock_active, notify=capsLockActiveChanged)
     ctrlActive = Property(bool, _get_ctrl_active, notify=ctrlActiveChanged)
@@ -4048,6 +4214,9 @@ class KeyboardBridge(QObject):
     winLocked = Property(bool, _get_win_locked, notify=winLockedChanged)
     currentLayer = Property(str, _get_current_layer, notify=currentLayerChanged)
     editOwner = Property(str, _get_edit_owner, notify=editOwnerChanged)
+    gameModeActive = Property(bool, _get_game_mode_active, notify=gameModeActiveChanged)
+    gameLatchMode = Property(bool, _get_game_latch_mode, notify=gameLatchModeChanged)
+    latchedKeys = Property(list, _get_latched_keys, notify=latchedKeysChanged)
     synthAvailable = Property(bool, _get_synth_available, constant=True)
     passwordDetectionAvailable = Property(bool, _get_password_detection_available, constant=True)
     # Exposed so the Settings panel can show the running version next to
@@ -5842,6 +6011,10 @@ class KeyboardBridge(QObject):
         self._shift_locked = self._ctrl_locked = False
         self._alt_locked = self._win_locked = False
 
+        # Release any latched game keys so quitting can never leave an OS key
+        # stuck down.
+        self.releaseAllLatchedKeys()
+
         # Close the microphone and the transcription socket.  Unlike the
         # COM teardown below this is not merely tidy: an open capture
         # device keeps the OS "microphone in use" indicator lit, and on a
@@ -6139,6 +6312,9 @@ class KeyboardBridge(QObject):
             new_active = False
         if new_active != self._game_auto_active:
             self._game_auto_active = new_active
+            if not new_active:
+                self.releaseAllLatchedKeys()
+            self.gameModeActiveChanged.emit(self._in_game_mode())
             _logger.debug(
                 "Game key-hold auto-active: %s (hwnd=%s)",
                 new_active,
@@ -6210,6 +6386,7 @@ class KeyboardBridge(QObject):
             # window (Alt+Tab, a switch-access command, an app raising
             # itself), so it stops here with the context that mirrored it.
             self._synth.cancel_pending()
+            self.releaseAllLatchedKeys()
             self._reset_typing_context()
             _logger.debug("Foreground window changed — predictions cleared")
         # Element-level focus: catches the caret moving between two controls

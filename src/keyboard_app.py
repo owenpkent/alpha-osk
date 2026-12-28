@@ -1165,6 +1165,20 @@ def main() -> int:
             _apply_always_on_top(root, on, shell_popup_yield)
 
         bridge.alwaysOnTopChanged.connect(_on_always_on_top)
+
+        # Safety invariant (issue #43): hiding or minimizing the OSK must
+        # unconditionally release any latched game keys so no key can remain
+        # stuck down after the keyboard is no longer visible.
+        def _on_root_visibility_changed(vis: QWindow.Visibility) -> None:
+            if vis in (QWindow.Visibility.Hidden, QWindow.Visibility.Minimized):
+                bridge.onKeyboardHidden()
+
+        def _on_root_visible_changed(visible: bool) -> None:
+            if not visible:
+                bridge.onKeyboardHidden()
+
+        root.visibilityChanged.connect(_on_root_visibility_changed)
+        root.visibleChanged.connect(_on_root_visible_changed)
         app.keyboard_window = root
 
     # --- System tray icon ---
