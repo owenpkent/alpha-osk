@@ -65,6 +65,14 @@ Item {
     property bool characterRepeat: true
     property int repeatDelay: 500
     property int repeatInterval: 120
+    // Game latch mode (issue #43): held keys render with active + lockBar.
+    property var latchedKeys: []
+    property bool latchModeActive: false
+    function isKeyLatched(keyName) {
+        if (!keyName || !numpadPanel.latchedKeys || numpadPanel.latchedKeys.length === 0)
+            return false
+        return numpadPanel.latchedKeys.indexOf(String(keyName).toLowerCase()) !== -1
+    }
 
     // Derived from the key size rather than read back off the grid: the
     // grid's height depends on `rowH`, `rowH` depends on the height the
@@ -118,10 +126,12 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "7" : "Home"
                 targetId: numpadPanel._scanId(0, 0)
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "7" : "home")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "7" : "home")
                 // Home does not repeat with NumLock off, matching
                 // NavigationPanel: the caret is already at the line start
                 // after the first press, so every later one is a no-op.
-                enableRepeat: numpadPanel.numLockOn && numpadPanel.characterRepeat
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn && numpadPanel.characterRepeat)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -143,7 +153,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "8" : "Up"
                 targetId: numpadPanel._scanId(0, 1)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "8" : "up")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "8" : "up")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -165,7 +177,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "9" : "Page Up"
                 targetId: numpadPanel._scanId(0, 2)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "9" : "pageup")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "9" : "pageup")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -187,7 +201,9 @@ Item {
                 hitMarginH: numpadPanel.hitMarginH
                 hitMarginV: numpadPanel.hitMarginV
                 targetId: numpadPanel._scanId(0, 3)
-                enableRepeat: numpadPanel.characterRepeat
+                isActive: numpadPanel.isKeyLatched("/")
+                isLocked: numpadPanel.isKeyLatched("/")
+                enableRepeat: !numpadPanel.latchModeActive && numpadPanel.characterRepeat
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: 800
@@ -214,7 +230,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "4" : "Left"
                 targetId: numpadPanel._scanId(1, 0)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "4" : "left")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "4" : "left")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -236,8 +254,10 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 targetId: numpadPanel._scanId(1, 1)
                 enabled: numpadPanel.numLockOn
+                isActive: numpadPanel.numLockOn && numpadPanel.isKeyLatched("5")
+                isLocked: numpadPanel.numLockOn && numpadPanel.isKeyLatched("5")
                 // Blank and disabled with NumLock off, so nothing to repeat.
-                enableRepeat: numpadPanel.numLockOn && numpadPanel.characterRepeat
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn && numpadPanel.characterRepeat)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -259,7 +279,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "6" : "Right"
                 targetId: numpadPanel._scanId(1, 2)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "6" : "right")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "6" : "right")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -281,7 +303,9 @@ Item {
                 hitMarginH: numpadPanel.hitMarginH
                 hitMarginV: numpadPanel.hitMarginV
                 targetId: numpadPanel._scanId(1, 3)
-                enableRepeat: numpadPanel.characterRepeat
+                isActive: numpadPanel.isKeyLatched("*")
+                isLocked: numpadPanel.isKeyLatched("*")
+                enableRepeat: !numpadPanel.latchModeActive && numpadPanel.characterRepeat
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: 800
@@ -308,9 +332,11 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "1" : "End"
                 targetId: numpadPanel._scanId(2, 0)
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "1" : "end")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "1" : "end")
                 // End does not repeat with NumLock off, same reason as Home
                 // on the 7 key above.
-                enableRepeat: numpadPanel.numLockOn && numpadPanel.characterRepeat
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn && numpadPanel.characterRepeat)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -332,7 +358,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "2" : "Down"
                 targetId: numpadPanel._scanId(2, 1)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "2" : "down")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "2" : "down")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -354,7 +382,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "3" : "Page Down"
                 targetId: numpadPanel._scanId(2, 2)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "3" : "pagedown")
+                isLocked: numpadPanel.isKeyLatched(numpadPanel.numLockOn ? "3" : "pagedown")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -376,7 +406,9 @@ Item {
                 hitMarginH: numpadPanel.hitMarginH
                 hitMarginV: numpadPanel.hitMarginV
                 targetId: numpadPanel._scanId(2, 3)
-                enableRepeat: numpadPanel.characterRepeat
+                isActive: numpadPanel.isKeyLatched("-")
+                isLocked: numpadPanel.isKeyLatched("-")
+                enableRepeat: !numpadPanel.latchModeActive && numpadPanel.characterRepeat
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: 800
@@ -403,10 +435,12 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "0" : "Insert"
                 targetId: numpadPanel._scanId(3, 0)
+                isActive: numpadPanel.numLockOn && numpadPanel.isKeyLatched("0")
+                isLocked: numpadPanel.numLockOn && numpadPanel.isKeyLatched("0")
                 // Insert is not in the repeat-worthy nav set (matches
                 // NavigationPanel's own Insert key, which has no
                 // enableRepeat either), so it stays off with NumLock off.
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : false
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : false)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -428,7 +462,9 @@ Item {
                 hitMarginV: numpadPanel.hitMarginV
                 keyText: numpadPanel.numLockOn ? "." : "Delete"
                 targetId: numpadPanel._scanId(3, 1)
-                enableRepeat: numpadPanel.numLockOn ? numpadPanel.characterRepeat : true
+                isActive: numpadPanel.numLockOn && numpadPanel.isKeyLatched(".")
+                isLocked: numpadPanel.numLockOn && numpadPanel.isKeyLatched(".")
+                enableRepeat: !numpadPanel.latchModeActive && (numpadPanel.numLockOn ? numpadPanel.characterRepeat : true)
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: numpadPanel.numLockOn ? 800 : 0
@@ -449,7 +485,9 @@ Item {
                 hitMarginH: numpadPanel.hitMarginH
                 hitMarginV: numpadPanel.hitMarginV
                 targetId: numpadPanel._scanId(3, 2)
-                enableRepeat: numpadPanel.characterRepeat
+                isActive: numpadPanel.isKeyLatched("+")
+                isLocked: numpadPanel.isKeyLatched("+")
+                enableRepeat: !numpadPanel.latchModeActive && numpadPanel.characterRepeat
                 repeatDelay: numpadPanel.repeatDelay
                 repeatInterval: numpadPanel.repeatInterval
                 repeatArmFloorMs: 800

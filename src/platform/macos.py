@@ -499,6 +499,26 @@ class MacOSKeySynthesizer(KeySynthesizerBase):
         self._post_modifier(keycode, key_down=False)
         self._held_mods.discard(key_name)
 
+    def hold_key(self, key_name: str) -> bool:
+        """Send a key-down for an arbitrary key so it stays held at the OS level."""
+        if not self._available:
+            return False
+        keycode = self._resolve_keycode(key_name)
+        if keycode is None:
+            _logger.warning("hold_key: unknown key name")
+            return False
+        self._post_modifier(keycode, key_down=True)
+        return True
+
+    def release_key(self, key_name: str) -> None:
+        """Send a key-up for a previously held key."""
+        if not self._available:
+            return
+        keycode = self._resolve_keycode(key_name)
+        if keycode is None:
+            return
+        self._post_modifier(keycode, key_down=False)
+
     def reset_modifier_state(self) -> None:
         """Defensively release Shift / Ctrl / Option / Command at startup.
 

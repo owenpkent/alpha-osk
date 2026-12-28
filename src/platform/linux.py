@@ -1159,6 +1159,39 @@ class LinuxKeySynthesizer(KeySynthesizerBase):
                     self._owed().add(mapped)
                     _logger.warning("A modifier key-up failed; it will be retried")
 
+    def hold_key(self, key_name: str) -> bool:
+        """Send a key-down for an arbitrary key so it stays held at the OS level."""
+        if not self._tool or key_name in ("win", "super"):
+            return False
+        if self._tool == "xdotool":
+            action_key = _CHAR_TO_KEYSYM.get(key_name, key_name)
+            self._log_send(f"xdotool keydown {action_key}")
+            return self._succeeded(_run(["xdotool", "keydown", action_key]))
+        if self._tool == "ydotool" and self._ydotool_mode() == "raw":
+            base, _ = self._split_shift(key_name)
+            code = _YDOTOOL_KEYCODES.get(base)
+            if code is not None:
+                argv = ["ydotool", "key", f"{code}:1"]
+                self._log_send(" ".join(argv))
+                return self._succeeded(_run(argv))
+        return False
+
+    def release_key(self, key_name: str) -> None:
+        """Send a key-up for a previously held key."""
+        if not self._tool or key_name in ("win", "super"):
+            return
+        if self._tool == "xdotool":
+            action_key = _CHAR_TO_KEYSYM.get(key_name, key_name)
+            self._log_send(f"xdotool keyup {action_key}")
+            _run(["xdotool", "keyup", action_key])
+        elif self._tool == "ydotool" and self._ydotool_mode() == "raw":
+            base, _ = self._split_shift(key_name)
+            code = _YDOTOOL_KEYCODES.get(base)
+            if code is not None:
+                argv = ["ydotool", "key", f"{code}:0"]
+                self._log_send(" ".join(argv))
+                _run(argv)
+
     def reset_modifier_state(self) -> None:
         """Release Ctrl/Alt/Shift/Super at the X server / Wayland compositor.
 

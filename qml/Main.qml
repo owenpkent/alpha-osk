@@ -287,6 +287,10 @@ Window {
     // is excluded alongside Hidden for the same reason: it's a way *out*, so
     // untucking there would fire on the way down instead of the way back up.
     onVisibilityChanged: {
+        if (root.visibility === Window.Hidden
+                || root.visibility === Window.Minimized) {
+            if (keyboard) keyboard.onKeyboardHidden()
+        }
         if (root.tucked
                 && root.visibility !== Window.Hidden
                 && root.visibility !== Window.Minimized) {
@@ -681,6 +685,17 @@ Window {
     property bool ctrlLocked: keyboard ? keyboard.ctrlLocked : false
     property bool altLocked: keyboard ? keyboard.altLocked : false
     property bool winLocked: keyboard ? keyboard.winLocked : false
+    // Game latch mode (issue #43): gated to game contexts so normal typing
+    // is unaffected. Latched keys render with the same active + lockBar
+    // treatment as a locked modifier.
+    property bool gameModeActive: keyboard ? keyboard.gameModeActive : false
+    property bool gameLatchMode: keyboard ? keyboard.gameLatchMode : false
+    property var latchedKeys: keyboard ? keyboard.latchedKeys : []
+    function isKeyLatched(keyName) {
+        if (!keyName || !root.latchedKeys || root.latchedKeys.length === 0)
+            return false
+        return root.latchedKeys.indexOf(String(keyName).toLowerCase()) !== -1
+    }
     property string layer: keyboard ? keyboard.currentLayer : "lower"
     property bool showNumbers: layer === "numbers"
     property bool showSymbols: layer === "symbols"
@@ -1803,6 +1818,9 @@ Window {
         function onCtrlLockedChanged(locked) { root.ctrlLocked = locked }
         function onAltLockedChanged(locked) { root.altLocked = locked }
         function onWinLockedChanged(locked) { root.winLocked = locked }
+        function onGameModeActiveChanged(active) { root.gameModeActive = active }
+        function onGameLatchModeChanged(enabled) { root.gameLatchMode = enabled }
+        function onLatchedKeysChanged(keys) { root.latchedKeys = keys }
         function onCurrentLayerChanged(newLayer) { root.layer = newLayer }
         
         // Prediction updates
@@ -2251,6 +2269,95 @@ Window {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Game latch mode toggle + panic release-all (issue #43).
+                // Shown only while a game window is focused or a key is
+                // currently latched, so normal typing sees zero title-bar
+                // clutter.
+                Rectangle {
+                    id: gameLatchToggle
+                    objectName: "gameLatchToggle"
+                    visible: root.gameModeActive || root.latchedKeys.length > 0
+                    width: visible ? 76 : 0
+                    height: 24
+                    radius: 4
+                    color: root.gameLatchMode
+                           ? Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, 0.28)
+                           : gameLatchBtn.containsMouse ? "#444" : "transparent"
+                    border.color: root.gameLatchMode ? root.themeAccent : "#666"
+                    border.width: visible ? 1 : 0
+
+                    ToolTip.visible: visible && gameLatchBtn.containsMouse
+                    ToolTip.text: root.gameLatchMode
+                                  ? qsTr("Latch mode ON: click a key to hold it down, click again to release")
+                                  : qsTr("Latch mode OFF: click to hold game movement keys down on click")
+                    ToolTip.delay: 400
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        Rectangle {
+                            width: 8
+                            height: 8
+                            radius: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: root.gameLatchMode ? root.themeAccent : "#777"
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Latch")
+                            color: root.gameLatchMode ? "#ffffff" : "#bbb"
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    MouseArea {
+                        id: gameLatchBtn
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (keyboard) keyboard.toggleGameLatchMode()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: gameReleaseAllBtn
+                    objectName: "gameReleaseAllButton"
+                    visible: root.latchedKeys.length > 0
+                    width: visible ? 86 : 0
+                    height: 24
+                    radius: 4
+                    color: gameReleaseAllMouse.containsMouse ? "#7a2c2c" : "#5c2424"
+                    border.color: "#ff6b6b"
+                    border.width: visible ? 1 : 0
+
+                    ToolTip.visible: visible && gameReleaseAllMouse.containsMouse
+                    ToolTip.text: qsTr("Release all held game keys immediately (Esc also clears all)")
+                    ToolTip.delay: 400
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("Release (%1)").arg(root.latchedKeys.length)
+                        color: "#ffffff"
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: gameReleaseAllMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (keyboard) keyboard.releaseAllLatchedKeys()
                         }
                     }
                 }
@@ -4025,6 +4132,8 @@ Window {
                         characterRepeat: root.characterRepeat
                         repeatDelay: root.repeatDelay
                         repeatInterval: root.repeatInterval
+                        latchedKeys: root.latchedKeys
+                        latchModeActive: root.gameModeActive && root.gameLatchMode
                         previewFn: root.showKeyPreview
                         hidePreviewFn: root.hideKeyPreview
                     }
@@ -4107,27 +4216,38 @@ Window {
                                 isToggleTarget: !!kd.stateKey
                                 isSpecial: kd.type !== "char"
                                 isActive: {
-                                    if (!kd.stateKey) return false
-                                    switch(kd.stateKey) {
-                                        case "shiftOn": return root.shiftOn
-                                        case "capsOn": return root.capsOn
-                                        case "ctrlOn": return root.ctrlOn
-                                        case "altOn": return root.altOn
-                                        case "winOn": return root.winOn
-                                        default: return false
+                                    if (kd.stateKey) {
+                                        switch(kd.stateKey) {
+                                            case "shiftOn": return root.shiftOn
+                                            case "capsOn": return root.capsOn
+                                            case "ctrlOn": return root.ctrlOn
+                                            case "altOn": return root.altOn
+                                            case "winOn": return root.winOn
+                                            default: return false
+                                        }
                                     }
+                                    var latchName = kd.type === "char"
+                                                    ? kd.key
+                                                    : (kd.type === "special" ? (kd.action || "") : "")
+                                    return root.isKeyLatched(latchName)
                                 }
                                 // Right-click "lock" indicator — a held-down
-                                // modifier (see onKeyRightPressed below).
+                                // modifier (see onKeyRightPressed below) or a
+                                // latched game key (issue #43).
                                 isLocked: {
-                                    if (!kd.stateKey) return false
-                                    switch(kd.stateKey) {
-                                        case "shiftOn": return root.shiftLocked
-                                        case "ctrlOn": return root.ctrlLocked
-                                        case "altOn": return root.altLocked
-                                        case "winOn": return root.winLocked
-                                        default: return false
+                                    if (kd.stateKey) {
+                                        switch(kd.stateKey) {
+                                            case "shiftOn": return root.shiftLocked
+                                            case "ctrlOn": return root.ctrlLocked
+                                            case "altOn": return root.altLocked
+                                            case "winOn": return root.winLocked
+                                            default: return false
+                                        }
                                     }
+                                    var latchName = kd.type === "char"
+                                                    ? kd.key
+                                                    : (kd.type === "special" ? (kd.action || "") : "")
+                                    return root.isKeyLatched(latchName)
                                 }
                                 // What this key does, for Key Colours.
                                 // Ignored while the scheme is "off", which
@@ -4161,10 +4281,11 @@ Window {
                                 // because the compact layouts put Del and the
                                 // arrows in the main grid and holding them has
                                 // to behave the same in both places.
-                                enableRepeat: kd.type === "char"
-                                              ? root.characterRepeat
-                                              : (kd.type === "special"
-                                                 && root.repeatableActions.indexOf(kd.action) !== -1)
+                                enableRepeat: !(root.gameModeActive && root.gameLatchMode)
+                                              && (kd.type === "char"
+                                                  ? root.characterRepeat
+                                                  : (kd.type === "special"
+                                                     && root.repeatableActions.indexOf(kd.action) !== -1))
                                 repeatDelay: root.repeatDelay
                                 repeatInterval: root.repeatInterval
                                 // Character keys get the 800 ms hard floor
@@ -4178,7 +4299,10 @@ Window {
 
                                 onKeyPressed: {
                                     if (kd.type === "char") {
-                                        var ch = root.shiftOn && kd.shifted ? kd.shifted : kd.key
+                                        var latchActive = root.gameModeActive && root.gameLatchMode
+                                        var ch = (!latchActive && root.shiftOn && kd.shifted)
+                                                 ? kd.shifted
+                                                 : kd.key
                                         // `literal` keys type exactly the glyph
                                         // on the cap, whatever Shift and Caps
                                         // Lock are doing. The symbol layer is
@@ -4198,7 +4322,7 @@ Window {
                                         // would score the word against a click
                                         // nobody made and teach the pointer model
                                         // from it.
-                                        if (kd.literal)
+                                        if (kd.literal && !latchActive)
                                             keyboard.pressKeyLiteral(kd.key, keyBtn.pressDx, keyBtn.pressDy,
                                                                      keyBtn.pressFromPointer)
                                         else
@@ -4208,7 +4332,7 @@ Window {
                                         // caps casing, so it matches the char
                                         // pressKey actually sends to the OS.
                                         if (root.keyPreviewEnabled)
-                                            root.showKeyPreview(keyBtn, keyBtn.displayText)
+                                            root.showKeyPreview(keyBtn, latchActive ? kd.key : keyBtn.displayText)
                                     } else if (kd.type === "modifier") {
                                         switch(kd.action) {
                                             case "shift": keyboard.toggleShift(); break
@@ -4284,6 +4408,7 @@ Window {
                                     }
                                     if (!root.rightClickShift) return
                                     if (kd.type !== "char") return
+                                    if (root.gameModeActive && root.gameLatchMode) return
                                     var rch = ""
                                     if (kd.shifted) {
                                         rch = kd.shifted
@@ -4330,6 +4455,8 @@ Window {
                 scanSection: "nav"
                 scanIdFor: root.scanTargetId
                 roleColors: root.keyRoles
+                latchedKeys: root.latchedKeys
+                latchModeActive: root.gameModeActive && root.gameLatchMode
                 // Vertically off `keySpacing`, not `rowSpacing`: this
                 // panel lays its own rows out on it.
                 hitMarginH: root.keyHitMarginH
@@ -4380,6 +4507,8 @@ Window {
                 characterRepeat: root.characterRepeat
                 repeatDelay: root.repeatDelay
                 repeatInterval: root.repeatInterval
+                latchedKeys: root.latchedKeys
+                latchModeActive: root.gameModeActive && root.gameLatchMode
             }
             }
         }

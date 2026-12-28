@@ -73,6 +73,14 @@ Item {
     property bool characterRepeat: true
     property int repeatDelay: 500
     property int repeatInterval: 120
+    // Game latch mode (issue #43): held keys render with active + lockBar.
+    property var latchedKeys: []
+    property bool latchModeActive: false
+    function isKeyLatched(keyName) {
+        if (!keyName || !numRow.latchedKeys || numRow.latchedKeys.length === 0)
+            return false
+        return numRow.latchedKeys.indexOf(String(keyName).toLowerCase()) !== -1
+    }
 
     // Wired to root.showKeyPreview / hideKeyPreview in Main.qml.
     property var previewFn: null
@@ -130,6 +138,8 @@ Item {
                 targetId: numRow._scanId(0, index)
                 fontSize: kd.special ? 11 : 14
                 isSpecial: !!kd.special
+                isActive: numRow.isKeyLatched(kd.special ? kd.special : kd.key)
+                isLocked: numRow.isKeyLatched(kd.special ? kd.special : kd.key)
                 // This panel's keyDefs are its own shape rather than the
                 // layout JSON's, so the role is read here instead of
                 // through Main.qml's keyRoleFor.  Esc is an editing key;
@@ -142,7 +152,7 @@ Item {
                 // whatever the setting says: a repeating Esc on a slow
                 // release would close a dialog and then whatever is
                 // behind it.
-                enableRepeat: kd.special ? false : numRow.characterRepeat
+                enableRepeat: !numRow.latchModeActive && (kd.special ? false : numRow.characterRepeat)
                 repeatDelay: numRow.repeatDelay
                 repeatInterval: numRow.repeatInterval
                 // Same 800 ms hard floor as the main grid's letters (see
@@ -164,7 +174,7 @@ Item {
                         keyboard.pressSpecialKey(kd.special)
                         return
                     }
-                    var ch = numRow.shiftOn ? kd.shifted : kd.key
+                    var ch = (!numRow.latchModeActive && numRow.shiftOn) ? kd.shifted : kd.key
                     keyboard.pressKey(ch)
                     if (numRow.keyPreviewEnabled && numRow.previewFn)
                         numRow.previewFn(numKey, ch)
@@ -176,6 +186,7 @@ Item {
                     // A special key has no shifted variant to resolve.
                     if (kd.special) return
                     if (!numRow.rightClickShift) return
+                    if (numRow.latchModeActive) return
                     keyboard.pressKeyLiteral(kd.shifted)
                     if (numRow.keyPreviewEnabled && numRow.previewFn)
                         numRow.previewFn(numKey, kd.shifted)
