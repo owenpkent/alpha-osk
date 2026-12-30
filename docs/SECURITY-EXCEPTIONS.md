@@ -71,7 +71,7 @@ finding.
   `requirements-dev.txt`, imported by nothing under `src/`, and now
   named in both PyInstaller `excludes` lists so it cannot reach a
   shipped bundle even by accident. MPL-2.0 also explicitly permits
-  combination with a differently-licensed Larger Work, so the MIT
+  combination with a differently-licensed Larger Work, so the Apache 2.0
   license on Alpha-OSK itself is unaffected. Both Socket checks pass;
   this is an informational score, not a gate.
 - **Revisit when:** hypothesis (or another MPL/copyleft package)

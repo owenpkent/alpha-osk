@@ -1,6 +1,7 @@
 # Third-party notices
 
-Alpha-OSK is MIT licensed (see [`LICENSE`](LICENSE)). It also carries a small
+Alpha-OSK is licensed under the Apache License 2.0 (see [`LICENSE`](LICENSE)
+and [`NOTICE`](NOTICE)). It also carries a small
 amount of third-party material, listed here with the notices those licences
 require.
 
