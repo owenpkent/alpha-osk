@@ -10,13 +10,25 @@ same shape as the author's other site repos (`reflex-website`, `okstudio-website
 plus one stylesheet and one script, with `netlify.toml` carrying the security headers, cache
 rules and the apex redirect.
 
-**A release never edits it, and that is the point.** `scripts/alphaosk.js` reads the latest tag
-from `api.github.com/repos/owenpkent/alpha-osk-releases/releases/latest` on page load and writes
-it into the download buttons, so there is no version string in that repo to go stale. (`latest` is parked on 2.0.1 for the sake of older installs, see *When the certificate is renewed* in `AUTO_UPDATE.md`. Before the first release after 2.0.1 the script has to read the release list and take the highest version, as the updater does, or the buttons will offer 2.0.1 from then on. That still works, since 2.0.1 updates itself, but it costs a new user an extra update.) If the
-request fails (rate limit, offline, a blocked origin) the buttons keep the static text the markup
-already carried, which is why none of them say a version number on their own. Two consequences:
-the CSP in `netlify.toml` must keep `https://api.github.com` in `connect-src`, and a release that
-does not appear on the site is a releases-API question, never a site deploy question.
+**A release never edits it, and that is the point.** `scripts/alphaosk.js` reads the newest
+release from the releases API on page load and writes it into the download buttons, so there is
+no version string in that repo to go stale. If that fails (rate limit, offline, a blocked origin)
+the buttons keep the static text the markup already carried, which is why none of them say a
+version number on their own. Two consequences: the CSP in `netlify.toml` must keep
+`https://api.github.com` in `connect-src`, and a release that does not appear on the site is a
+releases-API question, never a site deploy question.
+
+**"Newest" is not the release marked `latest`.** `latest` is parked on 2.0.1 for the sake of older
+installs (see *When the certificate is renewed* in `AUTO_UPDATE.md`), so the script makes two
+requests under `api.github.com/repos/owenpkent/alpha-osk-releases`, `releases/latest` and
+`releases?per_page=10`, and offers the highest version found in either, as the updater does. It
+vets a release by the rules of `updater.py::check_for_update`: drafts and pre-releases are
+skipped, the tag must be exactly `vMAJOR.MINOR.PATCH`, the release must carry
+`Alpha-OSK-Setup-{version}.exe`, and that file must be served from a GitHub host. If the list
+request fails or does not answer within 8 seconds, the buttons offer `latest`, which is what
+they did before the list was read. The rules live in two places, so a change to what
+`check_for_update` accepts is also a change to that script and to its test
+(`tests/release-lookup.test.js` in that repo, run with `node --test`).
 
 **Its content is derived from this repo, so this repo is the authority.** The copy comes from
 `README.md` and `docs/PRIVACY.md`. When the two disagree the site is stale, and the claims most
