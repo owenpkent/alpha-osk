@@ -261,7 +261,10 @@ class HybridPredictor(QObject):
         # record it so the first periodic save writes nothing.  Serialised
         # here, on the loader thread, never on the UI thread.
         if self._ngram.loaded:
-            self._ngram.mark_saved()
+            try:
+                self._ngram.mark_saved()
+            except Exception:  # noqa: BLE001 - only the idle skip is lost
+                _logger.warning("Could not take the model's save baseline")
             self._checkpoint()
 
         # Current context for tracking

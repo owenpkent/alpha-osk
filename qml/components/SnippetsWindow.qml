@@ -1079,6 +1079,7 @@ Window {
                     model: snippetsWindow.tagNames
 
                     delegate: Rectangle {
+                        objectName: "snipSwatch_" + (modelData || "none")
                         readonly property bool isClear: modelData === ""
                         readonly property bool isCurrent:
                             snippetsWindow.menuSnip !== undefined
@@ -1096,9 +1097,12 @@ Window {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                if (keyboard)
-                                    keyboard.setSnippetColor(snippetsWindow.menuIndex,
-                                                             modelData)
+                                // False is also "already that colour".
+                                if (keyboard
+                                        && !keyboard.setSnippetColor(snippetsWindow.menuIndex,
+                                                                     modelData)
+                                        && keyboard.getSnippetSaveProblem() !== "")
+                                    snippetsWindow.reportRefused()
                             }
                         }
                     }

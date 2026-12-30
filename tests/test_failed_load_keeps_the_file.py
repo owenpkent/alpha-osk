@@ -455,3 +455,286 @@ def test_a_refused_change_is_reported_and_not_adopted(
         assert store.save_problem == "unreadable"
     assert store.get_all() == before
     assert path.read_bytes() == good
+
+
+def _open_snippets(path: Path) -> tuple:
+    store = SnippetStore(path)
+    store.load()
+    values = [s["value"] for s in store.get_all()]
+    return values, lambda n: store.set(0, f"new {n}", "v")
+
+
+def _open_key_actions(path: Path) -> tuple:
+    store = KeyActionStore(path)
+    store.load()
+    values = [a.get("text") for a in store.get_all().values()]
+    return values, lambda n: store.set("f15", {"type": "text", "text": f"new {n}"})
+
+
+def _open_analytics(path: Path) -> tuple:
+    stats = _AnalyticsAt(path)
+
+    def _save(n: int) -> None:
+        stats.record_keystroke("a")
+        stats.save()
+
+    return list(stats._alltime_word_freq), _save
+
+
+def _open_model(path: Path) -> tuple:
+    predictor = NgramPredictor()
+    predictor.load(path)
+
+    def _save(n: int) -> None:
+        predictor.learn("hello")
+        predictor.save(path)
+
+    return list(predictor.user_vocab), _save
+
+
+_OPENERS = {
+    "snippets": _open_snippets,
+    "key_actions": _open_key_actions,
+    "analytics": _open_analytics,
+    "model": _open_model,
+}
+
+
+def _text(value: str) -> dict:
+    return {"type": "text", "text": value}
+
+
+@pytest.mark.parametrize(
+    "kind,content",
+    [
+        ("snippets", {"snippets": [{"label": "a", "value": "keepme"}, "lost"]}),
+        ("key_actions", {"actions": {"f13": _text("keepme"), "f14": {"type": "newer"}}}),
+        ("analytics", {"word_freq": {"keepme": 3, "lost": "x"}}),
+        ("model", {"user_vocab": {"keepme": 3, "lost": "x"}}),
+    ],
+    ids=list(_OPENERS),
+)
+def test_a_partly_readable_file_is_copied_once(tmp_path: Path, kind: str, content: dict) -> None:
+    path = tmp_path / "store.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+    original = path.read_bytes()
+    values, save = _OPENERS[kind](path)
+    assert "keepme" in values
+    save(1)
+    save(2)
+    (copy,) = damaged_copies(path)
+    assert copy.read_bytes() == original
+
+
+_LONG = "x" * 30_000
+
+
+@pytest.mark.parametrize(
+    "kind,content",
+    [
+        ("snippets", {"snippets": [{"label": "a", "value": 7}]}),
+        ("snippets", {"snippets": [{"label": "a" * 41, "value": "v"}]}),
+        ("snippets", {"snippets": [{"label": "a", "value": _LONG}]}),
+        ("snippets", {"snippets": [{"label": "a", "value": "v", "color": "newer"}]}),
+        ("snippets", {"snippets": [{"label": "a", "value": "v"}] * 51}),
+        ("snippets", {"snippets": [{"text": "wrong shape"}]}),
+        ("key_actions", {"actions": {"f99": _text("v")}}),
+        ("key_actions", {"actions": {"f13": _text(_LONG)}}),
+        ("key_actions", {"actions": {"f13": {**_text("v"), "label": "a" * 13}}}),
+        ("key_actions", {"actions": {"f13": {**_text("v"), "label": 4}}}),
+        (
+            "key_actions",
+            {"actions": {"f13": {"type": "hotkey", "key": "s", "modifiers": ["hyper"]}}},
+        ),
+        ("analytics", {"keystrokes": -4}),
+        ("analytics", {"minutes": -1.5}),
+        ("analytics", {"key_freq": []}),
+        ("analytics", {"word_freq": {"a": float("inf")}}),
+        ("analytics", {"word_freq": {"a": float("nan"), "b": 1}}),
+        ("analytics", {"word_freq": {f"w{i}": 1 for i in range(5001)}}),
+        ("model", {"unigrams": []}),
+        ("model", {"preferred": {"a": -1}}),
+        ("model", {"user_bigrams": {"a": "x"}}),
+        ("model", {"user_trigrams": {"a b": {"c": float("inf")}}}),
+        ("model", {"capitalization": {"a": 1}}),
+        ("model", {"taught_capitalization": "nasa"}),
+        ("model", {"blacklist": ["ok", 1]}),
+        ("model", {"total_words": "many"}),
+        ("model", {"candidate_counts": {"a": 1}, "candidate_last_seen": {"a": float("inf")}}),
+        ("model", {"candidate_last_seen": {"a": "yesterday"}}),
+        ("model", {"tokens": {"555-123-4567": "x"}}),
+        ("model", {"tokens": []}),
+        ("model", {"pointer": {"1,1": [1, 0]}}),
+        ("model", {"pointer": {"1,1": [1, float("nan"), 0]}}),
+    ],
+)
+def test_every_discard_keeps_the_original(tmp_path: Path, kind: str, content: dict) -> None:
+    path = tmp_path / "store.json"
+    path.write_text(json.dumps(content), encoding="utf-8")
+    original = path.read_bytes()
+    _OPENERS[kind](path)[1](1)
+    assert [c.read_bytes() for c in damaged_copies(path)] == [original]
+
+
+def _a_slur() -> str:
+    lines = NgramPredictor().profile.slurs.read_text(encoding="utf-8").splitlines()
+    return next(x.strip() for x in lines if x.strip() and not x.startswith("#"))
+
+
+@pytest.mark.parametrize(
+    "kind,content",
+    [
+        (
+            "snippets",
+            {
+                "extra": 1,
+                "snippets": [
+                    {"label": " a\nb ", "value": "x\rz", "color": "RED"},
+                    {"label": "", "value": ""},
+                ],
+            },
+        ),
+        (
+            "key_actions",
+            {
+                "extra": 1,
+                "actions": {
+                    "f13": {
+                        "type": "hotkey",
+                        "key": "S",
+                        "modifiers": ["Ctrl", "ctrl"],
+                        "label": " a  b ",
+                    }
+                },
+            },
+        ),
+        ("analytics", {"extra": 1, "keystrokes": 3.0, "word_freq": {"a": 1, "b": 0}}),
+        (
+            "model",
+            {
+                "extra": 1,
+                "unigrams": {"the": 5, "q": 3, "SLUR": 2},
+                "bigrams": {"hello": {"world": 2, "there": 0.0}},
+                "user_vocab": {"zz": 1},
+                "candidate_last_seen": {"orphan": 1.0},
+                "tokens": {"plainword": 2},
+            },
+        ),
+    ],
+    ids=list(_OPENERS),
+)
+def test_intentional_clean_up_makes_no_copy(tmp_path: Path, kind: str, content: dict) -> None:
+    path = tmp_path / "store.json"
+    path.write_text(json.dumps(content).replace("SLUR", _a_slur()), encoding="utf-8")
+    _, save = _OPENERS[kind](path)
+    save(1)
+    save(2)
+    assert damaged_copies(path) == []
+
+
+@pytest.mark.parametrize("kind", list(_OPENERS))
+def test_what_a_store_writes_it_reads_in_full(tmp_path: Path, kind: str) -> None:
+    path = tmp_path / "store.json"
+    if kind == "model":
+        predictor = NgramPredictor()
+        for _ in range(4):
+            predictor.learn("hello there NASA friend. zorblax again")
+        predictor.learn_capitalization("NASA")
+        predictor.tokens.learn("555-123-4567")
+        predictor.pointer.observe("1,1", 1.0, -1.0)
+        predictor.save(path)
+    else:
+        _OPENERS[kind](path)[1](1)
+    for n in (2, 3):
+        _OPENERS[kind](path)[1](n)
+    assert damaged_copies(path) == []
+
+
+def test_history_text_cut_by_the_cap_is_copied(tmp_path: Path) -> None:
+    store = DictationHistory(tmp_path)
+    store.add("dictate", "a", "a", False, 1.0, None)
+    index = tmp_path / "index.json"
+    data = json.loads(index.read_text(encoding="utf-8"))
+    data["entries"][0]["raw"] = _LONG
+    index.write_text(json.dumps(data), encoding="utf-8")
+    original = index.read_bytes()
+    DictationHistory(tmp_path).add("dictate", "b", "b", False, 1.0, None)
+    assert damaged_copies(index)[0].read_bytes() == original
+
+
+class _Crash(BaseException):
+    """The process dying: nothing in the writer may catch it."""
+
+
+class TestAnAbandonedRecording:
+    @staticmethod
+    def _abandon(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        def _die(*_args: object) -> None:
+            raise _Crash
+
+        with monkeypatch.context() as patch:
+            patch.setattr("src.dictation.history.os.replace", _die)
+            with pytest.raises(_Crash):
+                DictationHistory(folder).add("dictate", "a", "a", False, 1.0, b"\0\0" * 16000)
+        (left,) = folder.glob(".wav-*.tmp")
+        return left
+
+    def test_it_is_counted_after_a_restart_and_cleared(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        left = self._abandon(tmp_path, monkeypatch)
+        others = [tmp_path / n for n in (".wav-notes.txt", "other.tmp", ".wav-toolongname.tmp")]
+        for other in others:
+            other.write_bytes(b"x")
+        store = DictationHistory(tmp_path)
+        assert store.count() == 0
+        assert store.recovery() == {"files": 1, "recordings": 1, "bytes": 32_044}
+        assert left.exists()  # only an explicit clear removes it
+        assert store.clear() == 0
+        assert not left.exists()
+        assert all(other.exists() for other in others)
+
+    def test_a_locked_one_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        left = self._abandon(tmp_path, monkeypatch)
+        real = Path.unlink
+
+        def _unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+            if self.name == left.name:
+                raise PermissionError(13, "in use")
+            real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", _unlink)
+        store = DictationHistory(tmp_path)
+        assert store.clear() == 1
+        assert store.recovery()["recordings"] == 1
+
+
+def test_an_infinite_timestamp_does_not_stop_the_engine(tmp_path: Path) -> None:
+    from src.prediction.hybrid_predictor import HybridPredictor
+
+    path = tmp_path / "ngram_model.json"
+    path.write_text(
+        '{"candidate_counts":{"zorblax":1},"candidate_last_seen":{"zorblax":1e309}}',
+        encoding="utf-8",
+    )
+    original = path.read_bytes()
+    predictor = HybridPredictor(model_dir=tmp_path, enable_llm=False)
+    predictor.learn("hello")
+    predictor.save()
+    assert damaged_copies(path)[0].read_bytes() == original
+
+
+def test_a_baseline_that_fails_does_not_stop_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.prediction.hybrid_predictor import HybridPredictor
+
+    NgramPredictor().save(tmp_path / "ngram_model.json")
+
+    def _boom(self: NgramPredictor) -> None:
+        raise ValueError("no")
+
+    monkeypatch.setattr(NgramPredictor, "mark_saved", _boom)
+    assert HybridPredictor(model_dir=tmp_path, enable_llm=False).save_learned() is True

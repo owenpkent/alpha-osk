@@ -3635,6 +3635,8 @@ Item {
                                                    : r.recordings === 1 ? "1 recording"
                                                    : r.recordings + " recordings"
                                         return what + " could not be read (" + size + " kept)."
+                                               + " Kept files count toward the storage used. The size"
+                                               + " limit never removes them; only Clear all does."
                                     }
                                     textFormat: Text.PlainText
                                     color: "#888"

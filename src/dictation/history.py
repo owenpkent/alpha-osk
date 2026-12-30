@@ -70,6 +70,11 @@ _MAX_AUDIO_BYTES = 1 << 40
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _WAV_RE = re.compile(r"^([0-9a-f]{16})\.wav$")
+#: The name `_write_wav` gives a recording before renaming it: its prefix and
+#: suffix around `tempfile`'s eight characters.  One still there was abandoned
+#: by a crash: the write runs to completion on the UI thread, as do the scan
+#: and the clear, so neither can ever see a write in progress.
+_TMP_WAV_RE = re.compile(r"^\.wav-[a-z0-9_]{8}\.tmp$")
 PURPOSES = ("dictate", "write")
 
 # Match `audio.SAMPLE_RATE` / `CHANNELS`; spelled here so this module
@@ -87,6 +92,13 @@ def _root() -> Path:
 
 def _valid_id(value: Any) -> bool:
     return isinstance(value, str) and _ID_RE.match(value) is not None
+
+
+def _cut_by_cap(raw: Any) -> bool:
+    """Whether a stored entry holds more text than loading it keeps."""
+    return isinstance(raw, dict) and any(
+        isinstance(raw.get(k), str) and len(raw[k]) > MAX_TEXT_CHARS for k in ("raw", "result")
+    )
 
 
 def _clean_entry(raw: Any) -> dict[str, Any] | None:
@@ -188,7 +200,11 @@ class DictationHistory:
                             entries.append(cleaned)
                     # One entry lost is an incomplete read: its recording
                     # would look unowned, and the next save would drop it.
-                    if len(entries) < len(items) or len(entries) > MAX_ENTRIES:
+                    if (
+                        len(entries) < len(items)
+                        or len(entries) > MAX_ENTRIES
+                        or any(_cut_by_cap(item) for item in items)
+                    ):
                         _logger.warning("dictation history index was only partly usable")
                         load_failed(path)
                         rejected = True
@@ -233,7 +249,7 @@ class DictationHistory:
         """Files kept that no listed entry accounts for, with their sizes.
 
         Damaged index copies, an index that was not read in full and is still
-        in place, and recordings no entry owns.
+        in place, recordings no entry owns and recordings abandoned mid-write.
         """
         known = {e["id"] for e in self._load()}
         index = self._index_path()
@@ -244,7 +260,8 @@ class DictationHistory:
             with os.scandir(self._dir()) as children:
                 for child in children:
                     match = _WAV_RE.match(child.name)
-                    if match and match.group(1) not in known and child.is_file():
+                    unowned = match is not None and match.group(1) not in known
+                    if (unowned or _TMP_WAV_RE.match(child.name)) and child.is_file():
                         paths.append(Path(child.path))
         except FileNotFoundError:
             pass
@@ -263,7 +280,7 @@ class DictationHistory:
         files = self._recovery_files()
         return {
             "files": len(files),
-            "recordings": sum(1 for path, _ in files if path.suffix == ".wav"),
+            "recordings": sum(1 for path, _ in files if path.suffix in (".wav", ".tmp")),
             "bytes": sum(size for _, size in files),
         }
 
@@ -507,4 +524,7 @@ class DictationHistory:
             return 1 + len(removed) + len(self._recovery_files())
         self._release(removed)
         self._remove_orphans()
+        for path, _ in self._recovery_files():
+            if _TMP_WAV_RE.match(path.name):
+                self._unlink(path)
         return len(self._recovery_files())

@@ -162,6 +162,28 @@ class TypingAnalytics(QObject):
             raise ValueError(f"analytics field 'minutes' is {value!r}, expected a finite number")
         return max(0.0, float(value))
 
+    @staticmethod
+    def _as_freq(raw: object, cap: int) -> Tuple[Counter, bool]:
+        """Read a frequency table: the usable entries, and whether any were lost.
+
+        Entries beyond *cap* are the long tail by definition (most_common
+        keeps the highest counts), so the table is cut rather than refused.
+        """
+        if not isinstance(raw, dict):
+            return Counter(), True
+        counted = Counter(
+            {
+                k: int(v)
+                for k, v in raw.items()
+                if isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and (isinstance(v, int) or math.isfinite(v))
+                and v >= 0
+            }
+        )
+        lost = len(counted) < len(raw) or len(counted) > cap
+        return Counter(dict(counted.most_common(cap))), lost
+
     def _load_alltime(self) -> None:
         """Load all-time stats from disk.
 
@@ -204,24 +226,14 @@ class TypingAnalytics(QObject):
             prediction_rank_count = self._as_count(data, "prediction_rank_count")
             top_pick_count = self._as_count(data, "top_pick_count")
 
-            wf = data.get("word_freq", {})
-            kf = data.get("key_freq", {})
-            word_freq: Counter[str] = Counter()
-            key_freq: Counter[str] = Counter()
-            if isinstance(wf, dict):
-                counted = Counter({k: int(v) for k, v in wf.items() if isinstance(v, (int, float))})
-                # Entries beyond the cap are the long tail by definition
-                # (most_common keeps the highest counts), so an old or
-                # hostile file with more than _WORD_FREQ_CAP entries is
-                # truncated to its heaviest hitters rather than refused
-                # outright: unlike the size cap above, losing the tail of
-                # a word-frequency table isn't a reason to also discard
-                # every scalar counter (keystrokes, sessions, ...) in the
-                # same file.
-                word_freq = Counter(dict(counted.most_common(self._WORD_FREQ_CAP)))
-            if isinstance(kf, dict):
-                counted = Counter({k: int(v) for k, v in kf.items() if isinstance(v, (int, float))})
-                key_freq = Counter(dict(counted.most_common(self._KEY_FREQ_CAP)))
+            word_freq, words_lost = self._as_freq(data.get("word_freq", {}), self._WORD_FREQ_CAP)
+            key_freq, keys_lost = self._as_freq(data.get("key_freq", {}), self._KEY_FREQ_CAP)
+            # A negative counter is clamped to zero above: the value is lost.
+            partial = (
+                words_lost
+                or keys_lost
+                or any(isinstance(v, (int, float)) and v < 0 for v in data.values())
+            )
         except (
             json.JSONDecodeError,
             OSError,
@@ -234,7 +246,11 @@ class TypingAnalytics(QObject):
             load_failed(self._stats_path, e)
             return
 
-        load_succeeded(self._stats_path)
+        if partial:
+            _logger.warning("analytics.json was only partly usable")
+            load_failed(self._stats_path)
+        else:
+            load_succeeded(self._stats_path)
         self._alltime_keystrokes = keystrokes
         self._alltime_words = words
         self._alltime_predictions = predictions

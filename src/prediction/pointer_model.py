@@ -123,33 +123,41 @@ class PointerModel:
             if n > 0
         }
 
-    def from_dict(self, raw: object) -> None:
+    def from_dict(self, raw: object) -> bool:
         """Replace the table from a persisted mapping, skipping bad entries.
 
         Malformed slots are dropped one at a time rather than failing the
         file, the rule the token store applies: this rides in the model
         file with the vocabulary, and one bad row is no reason to lose it.
+        Returns False if anything was dropped.
         """
         self.clear()
         if not isinstance(raw, Mapping):
-            return
+            return False
+        complete = True
         for slot, row in raw.items():
             if len(self._slots) >= MAX_SLOTS:
-                break
+                return False
             if not isinstance(slot, str) or not isinstance(row, (list, tuple)) or len(row) != 3:
+                complete = False
                 continue
             try:
                 n, sx, sy = (float(v) for v in row)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
+                complete = False
                 continue
             if any(isinstance(v, bool) for v in row):
+                complete = False
                 continue
             if not (math.isfinite(n) and math.isfinite(sx) and math.isfinite(sy)) or n <= 0:
+                complete = False
                 continue
             # A mean outside the key is not a mean of clicks on it.
             if abs(sx / n) > MAX_OFFSET or abs(sy / n) > MAX_OFFSET:
+                complete = False
                 continue
             self._slots[slot] = [n, sx, sy]
             self._total[0] += n
             self._total[1] += sx
             self._total[2] += sy
+        return complete

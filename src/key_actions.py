@@ -154,10 +154,11 @@ def _clean_text(text: object) -> str:
     """
     if not isinstance(text, str):
         return ""
-    cleaned = "".join(
-        ch for ch in text if ch in ("\n", "\t") or (ord(ch) >= 0x20 and ord(ch) != 0x7F)
-    )
-    return cleaned[:MAX_TEXT_LEN]
+    return _strip_controls(text)[:MAX_TEXT_LEN]
+
+
+def _strip_controls(text: str) -> str:
+    return "".join(ch for ch in text if ch in ("\n", "\t") or (ord(ch) >= 0x20 and ord(ch) != 0x7F))
 
 
 def _clean_modifiers(mods: object) -> List[str]:
@@ -393,6 +394,24 @@ def describe_action(payload: dict) -> str:
     return action_type.describe(payload) if action_type else ""
 
 
+def _loses_data(payload: object, cleaned: Optional[dict]) -> bool:
+    """Whether storing *cleaned* for *payload* discards something of the user's."""
+    if cleaned is None or not isinstance(payload, dict):
+        return True
+    label = payload.get("label")
+    if label is not None:
+        if not isinstance(label, str) or len(" ".join(label.split())) > MAX_LABEL_LEN:
+            return True
+    if cleaned["type"] == "text":
+        return len(_strip_controls(payload["text"])) > MAX_TEXT_LEN
+    if cleaned["type"] == "hotkey":
+        mods = payload.get("modifiers", [])
+        return not isinstance(mods, (list, tuple)) or any(
+            not isinstance(m, str) or m.strip().lower() not in MODIFIERS for m in mods
+        )
+    return False
+
+
 class KeyActionStore:
     """Load, mutate and persist per-key action assignments."""
 
@@ -443,13 +462,20 @@ class KeyActionStore:
         if not isinstance(raw, dict):
             load_failed(self._path)
             return
-        load_succeeded(self._path)
+        partial = False
         for key, payload in raw.items():
             if key not in FUNCTION_KEYS:
+                partial = True
                 continue
             cleaned = clean_action(payload)
+            partial = partial or _loses_data(payload, cleaned)
             if cleaned is not None:
                 self._actions[key] = cleaned
+        if partial:
+            _logger.warning("%s was only partly usable", _FILENAME)
+            load_failed(self._path)
+        else:
+            load_succeeded(self._path)
 
     def save(self) -> bool:
         """Write assignments to disk atomically.  Returns whether it was written.

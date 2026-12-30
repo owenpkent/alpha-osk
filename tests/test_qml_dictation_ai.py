@@ -776,7 +776,8 @@ class TestRetainedRecordingsCanBeSeenAndCleared:
 
         line = _by_name(panel, "dictationHistoryRecovery")[0]
         assert line.property("visible") is True
-        assert line.property("text") == "1 recording could not be read (under 1 MB kept)."
+        assert line.property("text").startswith("1 recording could not be read (under 1 MB kept).")
+        assert "only Clear all" in line.property("text")
         assert _evaluate(line, "textFormat === Text.PlainText") is True
         assert _by_name(panel, "dictationHistoryEmpty")[0].property("visible") is False
         clear = _by_name(panel, "dictationHistoryClearAll")[0]

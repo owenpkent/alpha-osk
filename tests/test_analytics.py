@@ -224,13 +224,13 @@ class TestLoadCaps:
     def test_partial_failure_never_leaves_a_half_loaded_state(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A NaN count (valid JSON, invalid data) fails converting
-        word_freq to int partway through _load_alltime. The scalar
-        counters parsed earlier in the same call must not stick around:
-        either the whole load succeeds, or none of it does."""
+        """A bad scalar fails the load partway through _load_alltime. The
+        counters parsed earlier in the same call must not stick around.
+        (A bad frequency entry costs only itself: see
+        test_failed_load_keeps_the_file.py.)"""
         stats_file = tmp_path / "analytics.json"
         stats_file.write_text(
-            json.dumps({"keystrokes": 999, "words": 999, "word_freq": {"x": float("nan")}})
+            json.dumps({"keystrokes": 999, "words": 999, "top_pick_count": float("nan")})
         )
         monkeypatch.setattr(TypingAnalytics, "_get_stats_path", staticmethod(lambda: stats_file))
 

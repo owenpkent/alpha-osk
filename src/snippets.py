@@ -102,8 +102,11 @@ _SNIPPETS_FILENAME = "snippets.json"
 
 def _clean_label(label: str) -> str:
     """Collapse a label to a single trimmed line within the length cap."""
-    label = str(label).replace("\r", " ").replace("\n", " ").strip()
-    return label[:MAX_LABEL_LEN]
+    return _flatten_label(label)[:MAX_LABEL_LEN]
+
+
+def _flatten_label(label: str) -> str:
+    return str(label).replace("\r", " ").replace("\n", " ").strip()
 
 
 def _clean_value(value: str) -> str:
@@ -125,10 +128,13 @@ def _clean_value(value: str) -> str:
     ``ord(ch) >= 0x20`` test alone would let DEL through on a
     technicality.
     """
-    cleaned = "".join(
+    return _strip_controls(value)[:MAX_VALUE_LEN]
+
+
+def _strip_controls(value: str) -> str:
+    return "".join(
         ch for ch in str(value) if ch in ("\n", "\t") or (ord(ch) >= 0x20 and ord(ch) != 0x7F)
     )
-    return cleaned[:MAX_VALUE_LEN]
 
 
 def _clean_color(color: object) -> str:
@@ -141,6 +147,22 @@ def _clean_color(color: object) -> str:
         return ""
     name = color.strip().lower()
     return name if name in SNIPPET_COLORS else ""
+
+
+def _loses_data(item: object) -> bool:
+    """Whether loading *item* would discard something the user put in it.
+
+    Normalising text is not a loss; a wrong type, a cut at a cap, an
+    unknown colour or a record with neither field is.
+    """
+    if not isinstance(item, dict) or not ("label" in item or "value" in item):
+        return True
+    label, value = item.get("label", ""), item.get("value", "")
+    if not isinstance(label, str) or not isinstance(value, str):
+        return True
+    if len(_flatten_label(label)) > MAX_LABEL_LEN or len(_strip_controls(value)) > MAX_VALUE_LEN:
+        return True
+    return item.get("color") not in (None, "") and not _clean_color(item.get("color"))
 
 
 class SnippetStore:
@@ -198,9 +220,8 @@ class SnippetStore:
             load_failed(self._path)
             self._seed_defaults()
             return
-        load_succeeded(self._path)
-
         cleaned: List[Dict[str, str]] = []
+        partial = any(_loses_data(item) for item in raw)
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -210,9 +231,16 @@ class SnippetStore:
             if not label and not value:
                 continue
             color = _clean_color(item.get("color"))
-            cleaned.append({"label": label, "value": value, "color": color})
             if len(cleaned) >= MAX_SNIPPETS:
+                partial = True
                 break
+            cleaned.append({"label": label, "value": value, "color": color})
+
+        if partial:
+            _logger.warning("snippets.json was only partly usable")
+            load_failed(self._path)
+        else:
+            load_succeeded(self._path)
 
         # A file that parsed but held nothing usable falls back to the
         # seeded slots so the user is never left with an empty list they

@@ -1034,3 +1034,29 @@ class TestARefusedSaveIsNotConfirmed:
         assert "Restart the keyboard" in problem.property("message")
         assert bridge._pending_snippet_offer == ("email", "a@example.com")
         assert "a@example.com" not in bridge._offered_snippet_values
+
+
+class TestAColourSwatchReportsARefusedSave:
+    @staticmethod
+    def _tap(window, name: str) -> None:
+        swatch = _find_named(window, name)
+        area = swatch.childItems()[0]
+        click = QQmlExpression(QQmlEngine.contextForObject(area), area, "clicked(null)")
+        click.evaluate()
+        assert not click.hasError(), click.error().toString()
+
+    def test_refused_says_why_and_the_same_colour_stays_quiet(self, snippets_window):
+        window, bridge, _warnings = snippets_window
+        said: list[str] = []
+        window.problem.connect(said.append)
+        window.openMenu(0)
+        QCoreApplication.processEvents()
+        path = bridge._snippets._path
+        atomic_write.load_failed(path, PermissionError("in use"))
+        try:
+            self._tap(window, "snipSwatch_none")  # already untagged
+            assert said == []
+            self._tap(window, "snipSwatch_red")
+            assert len(said) == 1 and "Restart the keyboard" in said[0]
+        finally:
+            atomic_write.load_succeeded(path)
