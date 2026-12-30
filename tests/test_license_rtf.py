@@ -82,7 +82,9 @@ class TestTheInstallerPageMatchesTheLicence:
         for phrase in (
             "never uploaded",
             "Deepgram",
+            "Custom Words",
             "Anthropic",
+            "How I Speak",
             "off by default",
             "never what you type",
             "PRIVACY.md",

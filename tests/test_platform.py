@@ -2712,6 +2712,20 @@ class TestPowerShellIsNeverInvokedByBareName:
         monkeypatch.setenv("SystemRoot", r"D:\Windows")
         assert powershell_path().startswith(r"D:\Windows")
 
+    def test_powershell_is_not_handed_an_inherited_module_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PowerShell 7's value makes Windows PowerShell fail to load its own
+        modules; the variable's case is whatever the parent wrote."""
+        from src.platform import powershell_env
+
+        monkeypatch.delenv("PSModulePath", raising=False)
+        monkeypatch.setenv("PSMODULEPATH", "C:/pwsh/Modules")
+        monkeypatch.setenv("ALPHA_OSK_KEPT", "yes")
+        env = powershell_env()
+        assert "PSMODULEPATH" not in {name.upper() for name in env}
+        assert env["ALPHA_OSK_KEPT"] == "yes"
+
     @pytest.mark.parametrize(
         "source",
         ["src/updater.py", "src/platform/windows.py"],

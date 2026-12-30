@@ -341,7 +341,7 @@ For security issues, follow [`SECURITY.md`](SECURITY.md). Do not file public iss
 
 Third-party material embedded in the tree (currently several Feather icons) is listed with its notice in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-Versions up to and including 2.0.0 were released under the MIT License and stay available under it. Apache 2.0 applies to everything after.
+Versions up to and including 2.0.1 were released under the MIT License and stay available under it. Apache 2.0 applies to everything after.
 
 ### Why Apache 2.0
 
