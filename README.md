@@ -9,7 +9,7 @@
 Type into any Windows or Linux app by clicking on-screen keys. Built for people who can't comfortably use a physical keyboard. Prediction that learns as you go, with no LLM, no GPU, and nothing leaving your machine. Optional voice dictation, and its optional AI features, are the one exception, and they are off until you turn them on.
 
 [![Website](https://img.shields.io/badge/website-alphaosk.com-4a9eff.svg)](https://alphaosk.com)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![CI](https://github.com/owenpkent/alpha-osk/actions/workflows/ci.yml/badge.svg)](https://github.com/owenpkent/alpha-osk/actions/workflows/ci.yml)
 [![Tests](https://github.com/owenpkent/alpha-osk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/owenpkent/alpha-osk/actions/workflows/ci.yml)
 [![Releases](https://img.shields.io/badge/releases-alpha--osk--releases-orange.svg)](https://github.com/owenpkent/alpha-osk-releases/releases)
@@ -337,13 +337,21 @@ For security issues, follow [`SECURITY.md`](SECURITY.md). Do not file public iss
 
 ## License
 
-[MIT License](LICENSE). Free for personal and commercial use.
+[Apache License 2.0](LICENSE). Free for personal and commercial use. The copyright notice is in [`NOTICE`](NOTICE).
 
 Third-party material embedded in the tree (currently several Feather icons) is listed with its notice in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-### Why MIT
+Versions up to and including 2.0.0 were released under the MIT License and stay available under it. Apache 2.0 applies to everything after.
 
-Alpha-OSK is open-source primarily as a code-quality showcase. MIT is the lowest-friction license that still gives users (and forkers, and resume readers) clear permission to do whatever they want, including ship commercial products on top of it. Apache 2.0 was the realistic alternative; the trade was a longer license body, a `NOTICE` file requirement, and a "modified files must be marked" obligation in exchange for an explicit patent grant. There are no patents in play here (the prediction engine is published academic work: n-gram, PPM, fuzzy spatial correction, all decades old), so the patent grant solves a problem the project doesn't have. MIT is what most well-known TypeScript / Python projects pick for the same reason. If Alpha-OSK ever grows a contributor base or a commercial wrapper, switching to Apache 2.0 is a one-PR change.
+### Why Apache 2.0
+
+Alpha-OSK started under MIT, the shortest licence that lets anyone do anything with the code. Apache 2.0 gives the same freedoms (use, modify, redistribute, sell) and adds three things MIT leaves unsaid:
+
+- **A patent licence.** Every contributor grants users a licence to any patent of theirs that their contribution would otherwise infringe, and that grant ends for anyone who brings a patent suit over the software (section 3). MIT says nothing about patents either way.
+- **Contribution terms.** A change submitted to the project is under the same licence unless its author says otherwise (section 5), so there is no separate agreement to sign.
+- **Marked changes, and no trademark grant.** A redistributed copy must mark the files it changed and carry the [`NOTICE`](NOTICE) file (section 4), and the licence does not cover the Alpha-OSK name (section 6).
+
+The cost is a longer licence and those two redistribution duties.
 
 ## Related projects
 

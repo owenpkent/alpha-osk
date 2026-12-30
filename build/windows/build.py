@@ -593,7 +593,8 @@ def _generate_nsi_script(version: str, installer_name: str) -> str:
     has_header = (SCRIPT_DIR / "installer-header.bmp").exists()
     has_sidebar = (SCRIPT_DIR / "installer-sidebar.bmp").exists()
 
-    # EULA: clickwrap MIT license. RTF renders with bold headers and
+    # EULA: clickwrap Apache 2.0 license (generated from the root LICENSE
+    # by scripts/gen_license_rtf.py, never edited by hand). RTF renders with bold headers and
     # plays nicely with the recent NSIS high-contrast-mode fix on the
     # license control. ``MUI_LICENSEPAGE_CHECKBOX`` forces the user to
     # tick a box before Next un-greys; that's the modern clickwrap

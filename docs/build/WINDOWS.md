@@ -411,8 +411,8 @@ The generated NSIS installer ships these pages (interactive install only, silent
 
 If you ever need to rewrite the EULA:
 
-1. Edit `build/windows/LICENSE.rtf` in an RTF-aware editor (WordPad, LibreOffice Writer, the VS Code RTF extension). Avoid pasting Unicode characters that need RTF unicode escapes: `→`, the em dash, smart quotes all need `\uXXXX?` entities or they render as mojibake on the installer's old-style license control. The current copy uses ASCII (`>`, `-`, `"`) for that reason.
-2. Keep the top-level `LICENSE` file at repo root in sync. That plaintext copy is what GitHub's repository UI and pip metadata read. The two files don't have to be byte-identical (the RTF carries the accessibility / privacy / auto-update preamble, the plaintext is the bare MIT body) but the MIT body itself must match.
+1. Do not edit `build/windows/LICENSE.rtf` by hand: it is generated. The licence terms come from the top-level `LICENSE` (the unedited Apache 2.0 text), and the accessibility / privacy / auto-update notices above them are the `NOTICES` in `scripts/gen_license_rtf.py`. Keep those ASCII (`>`, `-`, `"`): `→`, the em dash and smart quotes render as mojibake on the installer's old-style license control, and the generator refuses them.
+2. Run `python scripts/gen_license_rtf.py` (`--check` only compares). `tests/test_license_rtf.py` fails if the RTF is stale, and pins `LICENSE` to the published Apache 2.0 text by hash. The page leaves off the licence's appendix, which is advice to licensors and not a term.
 3. Rebuild + visually confirm the page renders correctly. The "I accept" checkbox should appear at the bottom of the page and Next should grey out until it's ticked.
 
 `build/windows/build.py::_generate_nsi_script` gates the license page on `(SCRIPT_DIR / "LICENSE.rtf").exists()`, so a missing RTF degrades to "no license page" rather than a build error. Production releases must keep the RTF present; CI doesn't currently enforce it.

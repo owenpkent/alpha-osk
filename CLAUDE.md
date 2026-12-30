@@ -719,7 +719,7 @@ Full write-up: `docs/build/WINDOWS.md` (checklist, signing, version resource) an
 6. `python scripts/downloads.py` counts downloads (directional).
 
 - The exe carries a generated version resource (`build/windows/version_resource.py`); its publisher must equal `APP_PUBLISHER` in `build.py`. It does not rename an existing taskbar pin (unpin and re-pin).
-- NSIS shows a checkbox-gated EULA page from `build/windows/LICENSE.rtf`; keep it in sync with the root `LICENSE`.
+- The licence is Apache 2.0 (MIT through 2.0.0): root `LICENSE` is the unedited published text, the copyright line is in `NOTICE`. NSIS shows a checkbox-gated EULA page from `build/windows/LICENSE.rtf`, which is **generated** from `LICENSE` by `python scripts/gen_license_rtf.py`, never hand-edited. Guard: `tests/test_license_rtf.py`.
 - Dependencies are exact-pinned (`==`; `pyobjc-framework-*` excepted).
 - **osv-scanner: never flip `fail-on-vuln` off**; quarantine with a time-boxed `osv-scanner.toml` entry in the scanned lockfile's own directory. The PR job name `OSV Scanner (deps CVE check) / osv-scan` is required by branch protection.
 

@@ -155,7 +155,7 @@ unreachable by construction and pruning costs nothing a user could observe.
 
 ## Licensing: this constrains the source more than quality does
 
-The application is MIT. Anything shipped in `data/` has to be redistributable
+The application is Apache 2.0. Anything shipped in `data/` has to be redistributable
 under compatible terms, which means **public domain, CC0, or CC BY** with an
 entry in `THIRD_PARTY_NOTICES.md`.
 
@@ -163,13 +163,13 @@ entry in `THIRD_PARTY_NOTICES.md`.
 |---|---|---|
 | CC0 / public domain | ship it | no obligations |
 | CC BY | ship it | attribution only |
-| **CC BY-SA** | **no** | share-alike on derived data conflicts with MIT redistribution |
-| **CC BY-NC** | **no** | MIT grants commercial use. Direct contradiction |
+| **CC BY-SA** | **no** | share-alike on derived data conflicts with Apache 2.0 redistribution |
+| **CC BY-NC** | **no** | Apache 2.0 grants commercial use. Direct contradiction |
 | **CC BY-ND** | **no** | pruned counts are a derivative |
 
 There is a tempting argument that raw frequency counts are uncopyrightable
 facts (*Feist*), so a share-alike condition cannot attach to them. **Do not
-build on it.** EU database rights cut the other way, and MIT invites forks who
+build on it.** EU database rights cut the other way, and a permissive licence invites forks who
 would inherit the problem.
 
 This rules out several sources that otherwise look ideal: COCA (not

@@ -85,7 +85,7 @@ _EXCLUDES = [
     'sklearn', 'scikit-learn',
     'PIL', 'cv2', 'openai',
     # Exclude dev/test tools
-    # hypothesis is MPL-2.0 while Alpha-OSK is MIT. It is test-only and
+    # hypothesis is MPL-2.0 while Alpha-OSK is Apache-2.0. It is test-only and
     # nothing under src/ imports it, so PyInstaller would not follow it
     # in anyway -- named here so that stays true by declaration rather
     # than by accident, and so no MPL code can reach a shipped bundle.

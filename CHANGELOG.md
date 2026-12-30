@@ -4,6 +4,9 @@ All notable changes to Alpha-OSK are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Alpha-OSK is now licensed under Apache 2.0.** It was MIT. It is still free for personal and commercial use. The new licence adds an explicit patent grant, and asks anyone who passes on a changed copy to mark what they changed and keep the `NOTICE` file. Versions up to and including 2.0.0 stay under MIT. The installer's licence page shows the new terms, with the accessibility, privacy and auto-update notices moved above them.
+
 ### Fixed
 - **A locked Ctrl, Alt or Shift now survives a restart of the Linux key service.** With ydotool 1.x, a shortcut such as Ctrl+S sent while Ctrl was locked could reach a freshly restarted `ydotoold` with Ctrl not down, and typed an `s` over your selection. Shortcuts now press every modifier they name, and still leave a locked one down afterwards.
 - **A keystroke that ydotool could not deliver no longer stays in the predicted word, and teaches nothing.** If a letter was lost, the keyboard still counted it as typed, so a suggestion tapped next typed only part of its word. A key the Linux backend is holding back is now refused outright, and what you had typed before it is kept. A key that failed on its way out makes the keyboard forget the word in progress, and a Space, full stop, Enter or suggestion that did not arrive is no longer counted or learned.
