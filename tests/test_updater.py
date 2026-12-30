@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -324,6 +325,124 @@ class TestCheckForUpdate:
         )
         assert result is None
         mock_urlopen.assert_not_called()
+
+
+def _release(version: str, **extra: object) -> dict:
+    """One release record, as the Releases API lists it."""
+    name = f"Alpha-OSK-Setup-{version}.exe"
+    record: dict = {
+        "tag_name": f"v{version}",
+        "body": f"notes for {version}",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": name,
+                "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases"
+                f"/releases/download/v{version}/{name}",
+            }
+        ],
+    }
+    record.update(extra)
+    return record
+
+
+class TestTheReleaseListIsReadToo:
+    """``releases/latest`` is parked on 2.0.1 for good: builds through 2.0.0
+    read it alone and trust only the 2026 certificate, so it has to keep
+    naming the last release signed with that. Every later release is
+    published without the "latest" mark, and is found through the release
+    list. The higher version of the two answers wins, and a list that
+    cannot be read leaves the check exactly what it was."""
+
+    @pytest.fixture
+    def api(self, mock_urlopen):
+        """Serve *latest* and *listed* at their own URLs; an exception is raised."""
+
+        def _serve(latest: object, listed: object) -> list[str]:
+            asked: list[str] = []
+
+            def _open(request, timeout=None):
+                asked.append(request.full_url)
+                answer = latest if request.full_url == updater.GITHUB_API_URL else listed
+                if isinstance(answer, Exception):
+                    raise answer
+                body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+                return _stub_response(body)
+
+            mock_urlopen.side_effect = _open
+            return asked
+
+        return _serve
+
+    def test_both_urls_are_pinned_to_the_releases_repo(self):
+        repo = "https://api.github.com/repos/owenpkent/alpha-osk-releases/releases"
+        assert updater.GITHUB_API_URL == repo + "/latest"
+        assert updater.GITHUB_RELEASES_URL == repo + "?per_page=10"
+
+    def test_a_release_newer_than_latest_is_found_in_the_list(self, api):
+        asked = api(_release("2.0.1"), [_release("2.0.3"), _release("2.0.2"), _release("2.0.1")])
+        info = check_for_update(current_version="2.0.1")
+        assert info is not None
+        assert (info.version, info.asset_name) == ("2.0.3", "Alpha-OSK-Setup-2.0.3.exe")
+        assert info.notes == "notes for 2.0.3"
+        assert asked == [updater.GITHUB_API_URL, updater.GITHUB_RELEASES_URL]
+
+    def test_the_list_order_does_not_decide(self, api):
+        api(_release("2.0.1"), [_release("2.0.2"), _release("2.1.0"), _release("2.0.10")])
+        assert check_for_update(current_version="2.0.1").version == "2.1.0"
+
+    def test_an_older_build_still_takes_the_newest(self, api):
+        """A 2.0.1 or later install that skipped releases goes straight to the top."""
+        api(_release("2.0.1"), [_release("2.0.3"), _release("2.0.1")])
+        assert check_for_update(current_version="2.0.0").version == "2.0.3"
+
+    def test_nothing_newer_anywhere_is_no_update(self, api):
+        api(_release("2.0.1"), [_release("2.0.1"), _release("2.0.0")])
+        assert check_for_update(current_version="2.0.1") is None
+
+    @pytest.mark.parametrize(
+        "listed",
+        [
+            urllib.error.URLError("no route"),
+            TimeoutError(),
+            b"not json {{{{",
+            {"message": "API rate limit exceeded"},
+            ["v9.9.9", 7, None],
+            [],
+        ],
+    )
+    def test_a_list_that_cannot_be_used_leaves_latest_as_the_answer(self, api, listed):
+        api(_release("2.0.1"), listed)
+        assert check_for_update(current_version="2.0.0").version == "2.0.1"
+        assert check_for_update(current_version="2.0.1") is None
+
+    def test_an_oversized_list_is_ignored(self, api):
+        big = json.dumps([_release("9.9.9", body="x" * updater._MAX_LIST_RESPONSE_BYTES)])
+        api(_release("2.0.1"), big.encode())
+        assert check_for_update(current_version="2.0.0").version == "2.0.1"
+
+    def test_latest_failing_does_not_cost_the_list_its_answer(self, api):
+        api(urllib.error.URLError("no route"), [_release("2.0.2")])
+        assert check_for_update(current_version="2.0.1").version == "2.0.2"
+
+    @pytest.mark.parametrize("flag", ["draft", "prerelease"])
+    def test_a_draft_or_a_pre_release_is_never_offered(self, api, flag):
+        api(_release("2.0.1"), [_release("2.0.3", **{flag: True}), _release("2.0.2")])
+        assert check_for_update(current_version="2.0.1").version == "2.0.2"
+
+    def test_a_listed_release_is_vetted_like_latest(self, api):
+        evil = _release("2.0.5")
+        evil["assets"][0]["browser_download_url"] = "https://evil.example.com/x.exe"
+        misnamed = _release("2.0.4")
+        misnamed["assets"][0]["name"] = "Alpha-OSK-Setup-2.0.4-evil.exe"
+        odd_tag = _release("2.0.2", tag_name="v2.0.6-rc1")
+        api(_release("2.0.1"), [evil, misnamed, odd_tag, _release("2.0.2")])
+        assert check_for_update(current_version="2.0.1").version == "2.0.2"
+
+    def test_a_tie_keeps_the_latest_record(self, api):
+        api(_release("2.0.2", body="from latest"), [_release("2.0.2", body="from the list")])
+        assert check_for_update(current_version="2.0.1").notes == "from latest"
 
 
 # ---------------------------------------------------------------------------

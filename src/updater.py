@@ -44,9 +44,12 @@ Disk-fill         Bounded download     ``_MAX_DOWNLOAD_BYTES`` aborts
                                        runaway downloads.
 Downgrade attack  Strict semver        Older or equal versions are
                                        silently rejected.
-Tag confusion    ``releases/latest``   We never trust an arbitrary
-                  endpoint             tag - only the repository's own
-                                       "latest" pointer.
+Tag confusion    Published releases   We never trust an arbitrary
+                  only                 tag - only the repository's
+                                       "latest" pointer and its
+                                       published, non-prerelease
+                                       releases, each vetted the same
+                                       way.
 TOCTOU on        Private temp dir      Downloaded to a per-user temp
 download          + a held handle      dir, then held open denying
                                        writes and deletes from before
@@ -100,6 +103,15 @@ _logger = logging.getLogger("Updater")
 # Anything you change here weakens or relocates the trust anchor.  Treat
 # these constants the same way you'd treat a TLS pin.
 GITHUB_API_URL = "https://api.github.com/repos/owenpkent/alpha-osk-releases/releases/latest"
+# The newest releases, newest first.  Read as well as "latest", and the
+# higher version of the two wins, because "latest" is parked for good on
+# 2.0.1: builds through 2.0.0 read "latest" alone and trust only the 2026
+# certificate, so it has to keep pointing at the last release signed with
+# it, and every later release is published with ``--latest=false``.  Those
+# are found here.  If this request fails the check is what it always was.
+GITHUB_RELEASES_URL = (
+    "https://api.github.com/repos/owenpkent/alpha-osk-releases/releases?per_page=10"
+)
 # The repo above hosts only release binaries.  The application source
 # lives in a separate public repo (``owenpkent/alpha-osk``).  The split
 # was originally a private/public boundary (source private until
@@ -162,6 +174,8 @@ _ALLOWED_DOWNLOAD_HOSTS = frozenset(
 # --- Bounds & timeouts ------------------------------------------------------
 _HTTP_TIMEOUT_SECONDS = 15
 _MAX_API_RESPONSE_BYTES = 1 * 1024 * 1024  # 1 MB JSON cap
+# Ten releases, each with a body GitHub caps at 125 000 characters.
+_MAX_LIST_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024  # 500 MB installer cap
 _MAX_NOTES_LENGTH = 4000
 _USER_AGENT = f"alpha-osk-updater/{CURRENT_VERSION}"
@@ -255,27 +269,11 @@ def _sanitize_notes(raw: object) -> str:
 # ---------------------------------------------------------------------------
 
 
-def check_for_update(
-    current_version: str = CURRENT_VERSION,
-    *,
-    api_url: str = GITHUB_API_URL,
-    timeout: float = _HTTP_TIMEOUT_SECONDS,
-) -> Optional[UpdateInfo]:
-    """Hit the Releases API and return an UpdateInfo iff a newer
-    properly-shaped release exists.  Returns None on any error - the
-    updater path is best-effort and must never crash the app."""
-    # Defensive - at runtime ``api_url`` is the constant above.  Tests
-    # pass the constant explicitly; refusing anything else stops a
-    # future careless override from pointing the updater at any other
-    # endpoint, even within the same repo.  Exact equality is tighter
-    # than a prefix match: it pins the path, not just the host+repo.
-    if api_url != GITHUB_API_URL:
-        _logger.error("Refusing non-pinned API URL: %s", api_url)
-        return None
-
+def _fetch_json(url: str, timeout: float, max_bytes: int) -> object:
+    """GET *url* from the Releases API and parse it, or return None."""
     try:
         req = urllib.request.Request(
-            api_url,
+            url,
             headers={
                 "Accept": "application/vnd.github+json",
                 "User-Agent": _USER_AGENT,
@@ -283,17 +281,24 @@ def check_for_update(
             },
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(_MAX_API_RESPONSE_BYTES + 1)
-        if len(raw) > _MAX_API_RESPONSE_BYTES:
-            _logger.warning(
-                "API response exceeds %d bytes; aborting check", _MAX_API_RESPONSE_BYTES
-            )
+            raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            _logger.warning("API response exceeds %d bytes; ignoring it", max_bytes)
             return None
-        data = json.loads(raw)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as e:
+        return json.loads(raw)
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         _logger.info("Update check failed: %s", e)
         return None
 
+
+def _vet_release(data: object, current_version: str) -> Optional[UpdateInfo]:
+    """Turn one release record into an UpdateInfo, if it is a newer,
+    published release that carries our installer under its exact name."""
+    if not isinstance(data, dict):
+        return None
+    # "latest" is never a draft or a pre-release; a list entry can be.
+    if data.get("draft") is True or data.get("prerelease") is True:
+        return None
     tag = data.get("tag_name")
     if not isinstance(tag, str) or not is_newer(tag, current_version):
         return None
@@ -306,7 +311,8 @@ def check_for_update(
     # Find the signed installer asset.  We deliberately match a strict
     # name pattern to avoid being fooled by a sneakily-named asset.
     expected_pattern = re.compile(rf"^Alpha-OSK-Setup-{re.escape(candidate_version)}\.exe$")
-    for asset in data.get("assets", []) or []:
+    assets = data.get("assets")
+    for asset in assets if isinstance(assets, list) else []:
         if not isinstance(asset, dict):
             continue
         name = asset.get("name")
@@ -327,6 +333,44 @@ def check_for_update(
 
     _logger.info("Newer release tagged but no matching signed installer asset")
     return None
+
+
+def check_for_update(
+    current_version: str = CURRENT_VERSION,
+    *,
+    api_url: str = GITHUB_API_URL,
+    timeout: float = _HTTP_TIMEOUT_SECONDS,
+) -> Optional[UpdateInfo]:
+    """Hit the Releases API and return an UpdateInfo iff a newer
+    properly-shaped release exists.  Returns None on any error - the
+    updater path is best-effort and must never crash the app.
+
+    Two requests: the repository's "latest" release, as every build has
+    asked, and its newest releases (see ``GITHUB_RELEASES_URL`` for why).
+    The highest version that passes vetting wins.  Either request may
+    fail without costing the other's answer.
+    """
+    # Defensive - at runtime ``api_url`` is the constant above.  Tests
+    # pass the constant explicitly; refusing anything else stops a
+    # future careless override from pointing the updater at any other
+    # endpoint, even within the same repo.  Exact equality is tighter
+    # than a prefix match: it pins the path, not just the host+repo.
+    if api_url != GITHUB_API_URL:
+        _logger.error("Refusing non-pinned API URL: %s", api_url)
+        return None
+
+    records: list[object] = [_fetch_json(api_url, timeout, _MAX_API_RESPONSE_BYTES)]
+    listed = _fetch_json(GITHUB_RELEASES_URL, timeout, _MAX_LIST_RESPONSE_BYTES)
+    if isinstance(listed, list):
+        records.extend(listed)
+
+    best: Optional[UpdateInfo] = None
+    for record in records:
+        found = _vet_release(record, current_version)
+        # is_newer is strict, so a tie keeps the "latest" record's answer.
+        if found is not None and (best is None or is_newer(found.version, best.version)):
+            best = found
+    return best
 
 
 # ---------------------------------------------------------------------------

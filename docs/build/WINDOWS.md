@@ -707,9 +707,12 @@ gh release create vX.Y.Z \
   release/Alpha-OSK-Setup-X.Y.Z-requirements.lock.txt \
   release/Alpha-OSK-Setup-X.Y.Z-sbom.cyclonedx.json \
   --repo owenpkent/alpha-osk-releases \
+  --latest=false \
   --title "vX.Y.Z" \
   --notes "See https://github.com/owenpkent/alpha-osk/blob/main/CHANGELOG.md"
 ```
+
+> **`--latest=false` is mandatory on every release after 2.0.1** (2.0.1 itself was published as `latest`). `releases/latest` has to keep naming 2.0.1, the last release signed with the 2026 certificate, because builds through 2.0.0 read `latest` alone and can install nothing signed with the renewal. Newer builds find later releases through the release list. Published one without the flag? Run `gh release edit v2.0.1 --repo owenpkent/alpha-osk-releases --latest` straight away. See *When the certificate is renewed* in [AUTO_UPDATE.md](AUTO_UPDATE.md).
 
 The lockfile (~5-10 KB) is the human/pip-friendly answer; the SBOM (~100 KB) is the machine-friendly answer that compliance scanners ingest directly. See *Dependency Lockfile & SBOM* below for what each is for.
 
@@ -738,6 +741,7 @@ If they still show the old one, or read "Latest release" with no version at all,
 the API side of the fence rather than the site's:
 
 - The release is a **draft**. `/releases/latest` skips drafts and prereleases, so publish it.
+- The release is newer than 2.0.1. Those are published with `--latest=false` on purpose (step 7), so until the site reads the release list it goes on offering 2.0.1, which then updates itself.
 - The release went to the **wrong repo**. Step 7's `--repo` flag is the usual culprit, and it is
   the same mistake that leaves end users' updaters looking at nothing.
 - The browser cached the page. The HTML is served `must-revalidate`, so a normal reload is enough.
