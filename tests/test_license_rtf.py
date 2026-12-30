@@ -76,6 +76,20 @@ class TestTheInstallerPageMatchesTheLicence:
         for notice in gen.NOTICES:
             assert rtf.index(notice[0]) < first_term
 
+    def test_the_privacy_summary_names_everything_that_can_leave(self):
+        gen = _generator()
+        privacy = dict(gen.NOTICES)["Privacy"]
+        for phrase in (
+            "never uploaded",
+            "Deepgram",
+            "Anthropic",
+            "off by default",
+            "never what you type",
+            "PRIVACY.md",
+        ):
+            assert phrase in privacy
+        assert "runs entirely on your own device" not in privacy
+
     def test_a_character_the_installer_cannot_draw_is_refused(self):
         gen = _generator()
         dashed = _license_text().replace("Apache License", "Apache" + chr(0x2014) + "License", 1)

@@ -37,7 +37,8 @@ GRANT = (
     "The full terms follow the three notices below."
 )
 
-# (heading, body) pairs shown above the licence terms.
+# (heading, body) pairs shown above the licence terms; a newline in a body
+# starts a new paragraph. The privacy facts summarise docs/PRIVACY.md.
 NOTICES = (
     (
         "Accessibility tool notice",
@@ -48,10 +49,17 @@ NOTICES = (
     ),
     (
         "Privacy",
-        "Alpha-OSK runs entirely on your own device. Learned vocabulary, settings, "
-        "and prediction models are stored in your local user profile and are never "
-        "transmitted unless you opt in to anonymous usage statistics under "
-        "Settings > Data & Privacy. See the bundled privacy notice for full detail.",
+        "1. Word prediction and learning happen on this device. Your learned "
+        "vocabulary and prediction models are never uploaded, whether or not usage "
+        "statistics are on.\n"
+        "2. Dictation is optional and off by default. If you turn it on with your "
+        "own Deepgram key, your audio goes to Deepgram. The optional AI cleanup and "
+        "Write with AI features, with your own Anthropic key, send text to "
+        "Anthropic.\n"
+        "3. Usage statistics are optional: aggregate usage counts, never what you "
+        "type. You can change this under Settings > Data & Privacy.\n"
+        "Full notice: _internal\\licenses\\PRIVACY.md in the install folder, or "
+        "https://github.com/owenpkent/alpha-osk/blob/main/docs/PRIVACY.md",
     ),
     (
         "Auto-update",
@@ -111,7 +119,8 @@ def render(license_text: str) -> str:
     plain(GRANT)
     for heading, body in NOTICES:
         bold(heading)
-        plain(body)
+        for paragraph in body.split("\n"):
+            plain(paragraph)
 
     paragraphs = license_terms(license_text)
     # The first block is the three-line title, which must not be run together.

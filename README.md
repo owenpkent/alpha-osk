@@ -349,9 +349,9 @@ Alpha-OSK started under MIT, the shortest licence that lets anyone do anything w
 
 - **A patent licence.** Every contributor grants users a licence to any patent of theirs that their contribution would otherwise infringe, and that grant ends for anyone who brings a patent suit over the software (section 3). MIT says nothing about patents either way.
 - **Contribution terms.** A change submitted to the project is under the same licence unless its author says otherwise (section 5), so there is no separate agreement to sign.
-- **Marked changes, and no trademark grant.** A redistributed copy must mark the files it changed and carry the [`NOTICE`](NOTICE) file (section 4), and the licence does not cover the Alpha-OSK name (section 6).
+- **Stated redistribution conditions, and no trademark grant.** Anyone passing the software on gives recipients a copy of the licence (4(a)), marks any files they modified as changed (4(b)), and, in derivative works, keeps the copyright, patent, trademark and attribution notices that still apply in the Source form (4(c)) and carries the attribution notices from [`NOTICE`](NOTICE) in at least one of: a NOTICE file, the source or documentation, or a display the work generates (4(d)). Keeping `NOTICE` intact is the easy way to meet 4(d), not a requirement. The licence also does not grant use of the Alpha-OSK name (section 6). This is a summary, not legal advice: see [section 4](https://www.apache.org/licenses/LICENSE-2.0#redistribution).
 
-The cost is a longer licence and those two redistribution duties.
+The cost is a longer licence and those redistribution conditions.
 
 ## Related projects
 

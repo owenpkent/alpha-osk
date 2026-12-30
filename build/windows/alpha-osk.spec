@@ -127,6 +127,11 @@ a = Analysis(
         (str(PROJECT_ROOT / 'templates'), 'templates'),
         # App icon (used at runtime for system tray)
         (str(SPEC_DIR / 'alpha-osk.ico'), '.'),
+        # Licence, notices and privacy policy: shipped in licenses/ with every build.
+        (str(PROJECT_ROOT / 'LICENSE'), 'licenses'),
+        (str(PROJECT_ROOT / 'NOTICE'), 'licenses'),
+        (str(PROJECT_ROOT / 'THIRD_PARTY_NOTICES.md'), 'licenses'),
+        (str(PROJECT_ROOT / 'docs' / 'PRIVACY.md'), 'licenses'),
     ],
 
     # Hidden imports that PyInstaller misses

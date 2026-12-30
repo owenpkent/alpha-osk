@@ -395,6 +395,7 @@ python build/windows/sign.py dist/alpha-osk/alpha-osk.exe --verify
 - Dashboard templates (`templates/`).
 - Windows UIAccess manifest (embedded in `.exe`).
 - NSIS installer license page (rendered from `build/windows/LICENSE.rtf`).
+- `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `docs/PRIVACY.md`, in `_internal/licenses/`. `build.py::verify_license_files` fails the build if one is missing.
 
 ### Installer pages and the EULA
 
@@ -415,7 +416,7 @@ If you ever need to rewrite the EULA:
 2. Run `python scripts/gen_license_rtf.py` (`--check` only compares). `tests/test_license_rtf.py` fails if the RTF is stale, and pins `LICENSE` to the published Apache 2.0 text by hash. The page leaves off the licence's appendix, which is advice to licensors and not a term.
 3. Rebuild + visually confirm the page renders correctly. The "I accept" checkbox should appear at the bottom of the page and Next should grey out until it's ticked.
 
-`build/windows/build.py::_generate_nsi_script` gates the license page on `(SCRIPT_DIR / "LICENSE.rtf").exists()`, so a missing RTF degrades to "no license page" rather than a build error. Production releases must keep the RTF present; CI doesn't currently enforce it.
+`build/windows/build.py::_generate_nsi_script` gates the license page on `(SCRIPT_DIR / "LICENSE.rtf").exists()`, so on its own a missing RTF would mean no license page. `build.py::verify_license_page` therefore stops the build before packaging when the RTF is missing or stale (skipped with `--no-installer`).
 
 ### Build Options
 

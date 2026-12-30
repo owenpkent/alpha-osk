@@ -5,7 +5,7 @@ All notable changes to Alpha-OSK are documented in this file.
 ## [Unreleased]
 
 ### Changed
-- **Alpha-OSK is now licensed under Apache 2.0.** It was MIT. It is still free for personal and commercial use. The new licence adds an explicit patent grant, and asks anyone who passes on a changed copy to mark what they changed and keep the `NOTICE` file. Versions up to and including 2.0.0 stay under MIT. The installer's licence page shows the new terms, with the accessibility, privacy and auto-update notices moved above them.
+- **Alpha-OSK is now licensed under Apache 2.0.** It was MIT. It is still free for personal and commercial use. The new licence adds an explicit patent grant. Anyone who passes the software on includes a copy of the licence, marks the files they changed, and keeps the applicable notices, including the attributions in `NOTICE` (keeping that file is the easy way; [section 4](https://www.apache.org/licenses/LICENSE-2.0#redistribution) has the exact conditions). Versions up to and including 2.0.0 stay under MIT. The installer's licence page shows the new terms, with the accessibility, privacy and auto-update notices moved above them. The privacy notice there now says what dictation and the optional AI features send, and to whom. Builds now include the licence, notices and privacy policy in `_internal/licenses/`.
 
 ### Fixed
 - **A locked Ctrl, Alt or Shift now survives a restart of the Linux key service.** With ydotool 1.x, a shortcut such as Ctrl+S sent while Ctrl was locked could reach a freshly restarted `ydotoold` with Ctrl not down, and typed an `s` over your selection. Shortcuts now press every modifier they name, and still leave a locked one down afterwards.

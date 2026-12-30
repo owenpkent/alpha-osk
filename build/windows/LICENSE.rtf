@@ -7,7 +7,10 @@ Alpha-OSK is licensed under the Apache License, Version 2.0. The full terms foll
 {\b Accessibility tool notice\par}
 Alpha-OSK is an accessibility tool. It is provided as-is with no warranty of fitness for any particular accessibility need. Users with medical or assistive requirements should evaluate the software for their own situation and keep a backup input method available.\par
 {\b Privacy\par}
-Alpha-OSK runs entirely on your own device. Learned vocabulary, settings, and prediction models are stored in your local user profile and are never transmitted unless you opt in to anonymous usage statistics under Settings > Data & Privacy. See the bundled privacy notice for full detail.\par
+1. Word prediction and learning happen on this device. Your learned vocabulary and prediction models are never uploaded, whether or not usage statistics are on.\par
+2. Dictation is optional and off by default. If you turn it on with your own Deepgram key, your audio goes to Deepgram. The optional AI cleanup and Write with AI features, with your own Anthropic key, send text to Anthropic.\par
+3. Usage statistics are optional: aggregate usage counts, never what you type. You can change this under Settings > Data & Privacy.\par
+Full notice: _internal\\licenses\\PRIVACY.md in the install folder, or https://github.com/owenpkent/alpha-osk/blob/main/docs/PRIVACY.md\par
 {\b Auto-update\par}
 By default, Alpha-OSK checks for updates from its signed release feed on startup. You can turn this off under Settings > Data & Privacy > Updates. Updates are verified against a pinned EV code-signing certificate before they are installed.\par
 {\b\fs24 Apache License\par}
