@@ -296,6 +296,21 @@ def powershell_path() -> str:
     return ntpath.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 
 
+def powershell_env() -> dict[str, str]:
+    """The environment to start Windows PowerShell with: ours, minus ``PSModulePath``.
+
+    PowerShell 7 puts its own module folders in ``PSModulePath`` and every
+    process started under it inherits them.  Windows PowerShell handed
+    that value finds PowerShell 7's ``Microsoft.PowerShell.Security``
+    first and cannot load it, so ``Get-AuthenticodeSignature`` fails with
+    ``CouldNotAutoloadMatchingModule``: a keyboard started from a
+    PowerShell 7 window refused every update, and so did the test that
+    runs the real check on the Windows CI runner.  With the variable
+    absent Windows PowerShell builds its own default.
+    """
+    return {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+
+
 def _check_ui_access() -> bool:
     """
     Check whether the current process has UIAccess privileges on Windows.

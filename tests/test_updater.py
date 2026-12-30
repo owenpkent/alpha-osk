@@ -35,7 +35,7 @@ from src.updater import (
     check_for_update,
     is_newer,
 )
-from tests.test_signer_identity import EV_OID, OUR_POLICIES, OUR_SUBJECT, OV_OID
+from tests.test_signer_identity import EV_OID, OUR_POLICIES, OUR_SUBJECT, OV_OID, _ours
 
 # Captured before the autouse guard in conftest.py replaces it, so the
 # flag assertions below can inspect what would really be launched.
@@ -429,11 +429,12 @@ class TestARenewedCertificateIsAccepted:
             policies=OUR_POLICIES,
             chain="True",
             version="1.0.3.0",
+            cn="OK Studio Inc.",
         ):
             fields = [
                 status,
                 self.RENEWED.upper(),
-                "OK Studio Inc.",
+                cn,
                 version,
                 base64.b64encode(subject).decode(),
                 base64.b64encode(policies).decode(),
@@ -467,10 +468,79 @@ class TestARenewedCertificateIsAccepted:
         assert verify(subject=b"", policies=b"") is False
         assert verify(subject=b"\x30\x84\xff\xff\xff\xff") is False
 
+    @pytest.mark.parametrize("name", ["OK Studio, Inc.", "OK STUDIO INC"])
+    def test_a_ca_may_spell_the_name_its_own_way(self, verify, name):
+        """The exact CN belongs to the pinned 2026 certificate only. A renewal
+        is judged by the company registration, whatever build is judging."""
+        assert verify(subject=_ours(cn=name), cn=name) is True
+
+
+class TestThePinStaysOnThe2026Certificate:
+    """A renewed certificate is recognised by ``_is_renewed_certificate``, in
+    the release before the renewal and in every one after it. Moving the pin
+    to the renewal would put it under the exact-CN rule in new builds only:
+    a certificate the CA spelled "OK STUDIO INC" passed the release check
+    from the previous build, and was then refused by every copy of the new
+    one, which could never install the update after it."""
+
+    def test_the_pin_is_not_moved_to_a_renewal(self):
+        assert EV_CERT_SHA1_THUMBPRINT == "fc22b5221318f3f3f6b3eb2d969d7f99091557bf", (
+            "EV_CERT_SHA1_THUMBPRINT names the 2026 certificate and does not rotate. "
+            "A renewed certificate's thumbprint goes in build/windows/sign.py only: "
+            "see 'Renewing the certificate' in docs/build/WINDOWS.md."
+        )
+        assert updater.EXPECTED_SIGNER_CN == "OK Studio Inc."
+
+
+class TestPowerShellIsStartedWithItsOwnModules:
+    """Started under PowerShell 7, the keyboard inherits a ``PSModulePath``
+    that makes Windows PowerShell fail to load ``Get-AuthenticodeSignature``,
+    and every update was refused."""
+
+    def test_the_inherited_module_path_is_not_passed_on(self, monkeypatch, tmp_path):
+        exe = tmp_path / "installer.exe"
+        exe.write_bytes(b"MZ\x90\x00")
+        monkeypatch.setattr(updater.sys, "platform", "win32")
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        seen = {}
+
+        def _fake_run(cmd, **kwargs):
+            seen.update(kwargs["env"])
+            return mock.Mock(
+                stdout=f"Valid|{EV_CERT_SHA1_THUMBPRINT}|OK Studio Inc.|1.0.3.0|||False\n",
+                stderr="",
+                returncode=0,
+            )
+
+        monkeypatch.setattr(updater.subprocess, "run", _fake_run)
+        assert updater._verify_signature(exe, "1.0.3") is True
+        assert "PSMODULEPATH" not in {name.upper() for name in seen}
+        # Everything else PowerShell needs to start is still there.
+        assert "PATH" in {name.upper() for name in seen}
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="runs the real PowerShell check")
 class TestTheRealPowerShellCheck:
     """Runs the script itself, which every other test here replaces."""
+
+    @pytest.fixture
+    def run_on_explorer(self, monkeypatch):
+        """Check explorer.exe for real; return the verdict and the script's fields."""
+        real_run = subprocess.run
+
+        def _run():
+            fields = []
+
+            def _spy(*args, **kwargs):
+                result = real_run(*args, **kwargs)
+                fields.extend(part.strip() for part in result.stdout.strip().split("|"))
+                return result
+
+            monkeypatch.setattr(updater.subprocess, "run", _spy)
+            exe = Path(os.environ["SystemRoot"]) / "explorer.exe"
+            return updater._verify_signature(exe, "1.0.3"), fields
+
+        return _run
 
     def test_a_validly_signed_file_from_someone_else_is_refused(self, caplog):
         exe = Path(os.environ["SystemRoot"]) / "explorer.exe"
@@ -479,6 +549,25 @@ class TestTheRealPowerShellCheck:
         # Refused for who signed it: the script ran and the signature is good.
         assert "nor a renewal of it" in caplog.text
         assert "machine-trusted chain True" in caplog.text
+
+    def test_the_pinned_certificate_skips_the_renewal_probe(
+        self, run_on_explorer, monkeypatch, caplog
+    ):
+        """Building a chain can go to the network for a missing issuer, inside
+        the one 30 second budget. That must never cost an update signed with
+        the pinned certificate, so the script does not start it for one."""
+        verdict, probed = run_on_explorer()
+        assert verdict is False
+        assert probed[0] == "Valid" and probed[4] and probed[6] == "True"
+
+        # Now explorer's own signer is "the pinned certificate".
+        monkeypatch.setattr(updater, "EV_CERT_SHA1_THUMBPRINT", probed[1].lower())
+        with caplog.at_level("ERROR", logger="Updater"):
+            verdict, pinned = run_on_explorer()
+        assert verdict is False
+        assert "Signer CN mismatch" in caplog.text
+        assert pinned[:2] == probed[:2]
+        assert pinned[4:] == ["", "", "False"]
 
 
 class TestEmbeddedVersionPin:

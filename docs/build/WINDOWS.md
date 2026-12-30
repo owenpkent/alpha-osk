@@ -453,14 +453,14 @@ Uses the **same EV certificate and signing workflow** as
 ### Renewing the certificate
 
 1. Order an **EV** code signing certificate for the same legal entity (OK Studio Inc., Delaware registration number 7464649). Installed copies recognise a renewal by those details and refuse anything else: see *When the certificate is renewed* in [AUTO_UPDATE.md](AUTO_UPDATE.md), including which release has to be out first.
-2. Put the new thumbprint in `CERTIFICATE_SHA1` (`build/windows/sign.py`) and `EV_CERT_SHA1_THUMBPRINT` (`src/updater.py`), and in the table above.
-3. Before publishing, check that a copy built before the change accepts the new installer. Run this from a checkout of the previous release's tag:
+2. Put the new thumbprint in `CERTIFICATE_SHA1` (`build/windows/sign.py`) and in the table above. **Leave `EV_CERT_SHA1_THUMBPRINT` (`src/updater.py`) alone:** it names the 2026 certificate and never moves, so that installed copies and the new build judge the renewed certificate by the same rule (a test fails if it changes).
+3. Before publishing, check that installed copies accept the new installer, and that the new build will accept the one after it. Run this twice, once from a checkout of the previous release's tag and once from the commit being released:
 
    ```powershell
    python -c "from pathlib import Path; from src import updater; print(updater._verify_signature(Path(r'C:\path\to\Alpha-OSK-Setup-X.Y.Z.exe'), 'X.Y.Z'))"
    ```
 
-   It must print `True`. `False` means every installed copy would refuse the update.
+   It must print `True` both times. `False` from the previous tag means every installed copy would refuse this update; `False` from the new commit means this release could never install the next one.
 
 ### What Gets Signed
 

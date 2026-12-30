@@ -90,7 +90,7 @@ from urllib.parse import urlparse
 
 from . import update_signals, update_stage
 from .__version__ import __version__ as CURRENT_VERSION
-from .platform import powershell_path
+from .platform import powershell_env, powershell_path
 from .signer_identity import is_company_ev_certificate
 
 _logger = logging.getLogger("Updater")
@@ -128,6 +128,15 @@ GITHUB_API_URL = "https://api.github.com/repos/owenpkent/alpha-osk-releases/rele
 # so a signature that does not match this one is accepted only if it passes
 # _is_renewed_certificate.  Builds up to 2.0.0 know the thumbprint alone and
 # can never install a release signed with a renewed certificate.
+#
+# DO NOT put a renewed certificate's thumbprint here.  This names the 2026
+# certificate and stays that way; every later certificate goes through
+# _is_renewed_certificate, in this build and in the one before it alike.
+# Re-pinning would judge the same certificate by two rules (the exact CN
+# below here, the company registration in older builds), and a renewal the
+# CA spelled "OK STUDIO INC" would pass the release check from the previous
+# build and then be refused by every copy of the new one.  The thumbprint
+# to *sign* with lives in build/windows/sign.py.
 EV_CERT_SHA1_THUMBPRINT = "fc22b5221318f3f3f6b3eb2d969d7f99091557bf"
 EXPECTED_SIGNER_CN = "OK Studio Inc."
 
@@ -500,12 +509,16 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
     # PowerShell expression - emit a single line:
     #     Status|Thumbprint|SubjectCN|FileVersion|Subject|Policies|MachineChain
     # Using ``|`` as separator since Windows Authenticode subjects
-    # can contain commas but never pipes in our cert. The last three
-    # are only read for a renewed certificate, so a failure to collect
-    # them leaves them empty and never fails the check for the pinned
-    # one. Subject and Policies are base64 DER. The chain is built from
-    # the certificates inside the file, so it needs no network, and
-    # ignores expiry because Status already judged the timestamp. The path is
+    # can contain commas but never pipes in our cert. The CN is asked
+    # for by name (GetNameInfo), not cut out of the printed subject,
+    # which quotes a CN that contains a comma. The last three fields
+    # are only read for a renewed certificate, and are only collected
+    # for one: the pinned certificate skips that block entirely, so
+    # nothing in it (a chain build can go to the network for a missing
+    # issuer) can slow down or fail an update signed with the pinned
+    # certificate. Subject and Policies are base64 DER. The chain is
+    # given the certificates inside the file, and ignores expiry
+    # because Status already judged the timestamp. The path is
     # escaped for single-quoted-literal embedding (see
     # _ps_single_quote_escape) since %TEMP% paths embed the Windows
     # username, which can contain an apostrophe.
@@ -513,15 +526,16 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
     ps_script = (
         f"$ErrorActionPreference='Stop';"
         f"$s = Get-AuthenticodeSignature -FilePath '{escaped_path}';"
-        f"$cn = '';"
-        f"if ($s.SignerCertificate) {{"
-        f"  $cn = ($s.SignerCertificate.Subject -split ',')[0]"
-        f"        -replace '^CN=', '';"
+        f"$c = $s.SignerCertificate;"
+        f"$cn = ''; $tp = '';"
+        f"if ($c) {{"
+        f"  $cn = $c.GetNameInfo('SimpleName', $false);"
+        f"  $tp = $c.Thumbprint;"
         f"}}"
         f"$fv = (Get-Item -LiteralPath '{escaped_path}').VersionInfo.FileVersion;"
         f"$sub = ''; $pol = ''; $mach = 'False';"
-        f"try {{"
-        f"  $c = $s.SignerCertificate;"
+        # -ne on strings ignores case, as the Python compare below does.
+        f"if ($c -and $tp -ne '{EV_CERT_SHA1_THUMBPRINT}') {{ try {{"
         f"  $x = 'System.Security.Cryptography.X509Certificates';"
         f'  $certs = New-Object "$x.X509Certificate2Collection";'
         f"  $certs.Import('{escaped_path}');"
@@ -533,9 +547,9 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
         f"  $sub = [Convert]::ToBase64String($c.SubjectName.RawData);"
         f"  $ext = $c.Extensions | Where-Object {{ $_.Oid.Value -eq '2.5.29.32' }};"
         f"  if ($ext) {{ $pol = [Convert]::ToBase64String($ext.RawData) }};"
-        f"}} catch {{ $mach = 'False' }};"
+        f"}} catch {{ $mach = 'False' }} }};"
         f'Write-Output ("{{0}}|{{1}}|{{2}}|{{3}}|{{4}}|{{5}}|{{6}}" -f '
-        f"  $s.Status, $s.SignerCertificate.Thumbprint, $cn, $fv, $sub, $pol, $mach)"
+        f"  $s.Status, $tp, $cn, $fv, $sub, $pol, $mach)"
     )
 
     try:
@@ -547,6 +561,9 @@ def _verify_signature(exe_path: Path, expected_version: str) -> bool:
             capture_output=True,
             text=True,
             timeout=30,
+            # Without PowerShell 7's module path, which breaks
+            # Get-AuthenticodeSignature here.  See platform.powershell_env.
+            env=powershell_env(),
             # Suppress the PowerShell console window. Without this,
             # auto-update sig verification briefly flashes (and on some
             # GUI-only hosts, leaves a stuck) cmd window the user has to
