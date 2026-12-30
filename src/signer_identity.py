@@ -38,6 +38,15 @@ _REGISTRATION_NUMBER = "7464649"
 _REGISTRATION_STATE = "delaware"
 _REGISTRATION_COUNTRY = "us"
 
+# The only subject fields that are read.  Nothing else in a subject can make
+# a certificate "not us": a CA is free to add, repeat or encode the rest as
+# it likes (several street address lines, for one), and the release that
+# first carries this rule can never be taught a different one for the
+# certificate it has to accept.
+_COMPARED_FIELDS = frozenset(
+    {_OID_COMMON_NAME, _OID_SERIAL_NUMBER, _OID_JURISDICTION_STATE, _OID_JURISDICTION_COUNTRY}
+)
+
 
 def _der_items(data: bytes) -> list[tuple[int, bytes]]:
     """Split *data* into its (tag, content) items, or raise ValueError."""
@@ -70,7 +79,7 @@ def _sole_content(data: bytes, tag: int) -> bytes:
 
 
 def _subject_fields(subject: bytes) -> dict[bytes, str]:
-    """Map each field OID in a DER subject name to its text."""
+    """Map each compared field OID in a DER subject name to its text."""
     fields: dict[bytes, str] = {}
     for set_tag, rdn in _der_items(_sole_content(subject, _TAG_SEQUENCE)):
         if set_tag != _TAG_SET:
@@ -80,6 +89,8 @@ def _subject_fields(subject: bytes) -> dict[bytes, str]:
             if seq_tag != _TAG_SEQUENCE or len(parts) != 2 or parts[0][0] != _TAG_OID:
                 raise ValueError("unexpected DER structure")
             oid, (value_tag, value) = parts[0][1], parts[1]
+            if oid not in _COMPARED_FIELDS:
+                continue
             if oid in fields:
                 # Two answers to "which company is this" is not an answer.
                 raise ValueError("repeated subject field")

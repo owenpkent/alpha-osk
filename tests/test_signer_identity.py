@@ -101,6 +101,37 @@ def test_a_repeated_field_is_refused() -> None:
     assert not is_company_ev_certificate(subject, OUR_POLICIES)
 
 
+def test_a_field_we_do_not_read_may_repeat() -> None:
+    """Certificates with several street address lines exist. The build that
+    first ships this rule can never be given another one, so only the four
+    fields that say which company this is may refuse a certificate."""
+    street = "550409"  # 2.5.4.9, streetAddress
+    subject = _subject(
+        (CN, "OK Studio Inc."),
+        (NUMBER, "7464649"),
+        (STATE, "Delaware"),
+        (COUNTRY, "US"),
+        (street, "Suite 1"),
+        (street, "1 Main St"),
+    )
+    assert is_company_ev_certificate(subject, OUR_POLICIES)
+
+
+def test_a_field_we_do_not_read_may_be_in_any_encoding() -> None:
+    """An organisation name as a BMPString that is not even valid text."""
+    odd = _item(0x31, _item(0x30, _item(0x06, bytes.fromhex(ORG)) + _item(0x1E, b"\xd8\x00")))
+    body = _ours()[3:] + odd
+    subject = b"\x30\x81" + bytes([len(body)]) + body
+    assert is_company_ev_certificate(subject, OUR_POLICIES)
+
+
+@pytest.mark.parametrize("field", [CN, NUMBER, STATE, COUNTRY])
+def test_each_field_we_read_is_refused_when_repeated(field: str) -> None:
+    values = {CN: "OK Studio Inc.", NUMBER: "7464649", STATE: "Delaware", COUNTRY: "US"}
+    pairs = list(values.items()) + [(field, values[field])]
+    assert not is_company_ev_certificate(_subject(*pairs), OUR_POLICIES)
+
+
 def test_without_the_ev_policy_the_company_fields_prove_nothing() -> None:
     assert not is_company_ev_certificate(OUR_SUBJECT, OUR_POLICIES.replace(EV_OID, OV_OID))
     assert not is_company_ev_certificate(OUR_SUBJECT, b"")
