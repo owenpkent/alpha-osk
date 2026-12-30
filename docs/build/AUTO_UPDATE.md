@@ -30,7 +30,7 @@ The updater is the highest-value MITM target in the app, a successful attacker g
 |---------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
 | TLS strip / MITM                                        | `urllib` cert validation + scheme whitelist (https only)                                              |
 | DNS hijack to attacker host                             | Authenticode pin, attacker can't sign with our key                                                   |
-| Compromised GitHub asset                                | Authenticode pin: `Status == Valid` AND thumbprint matches `fc22b522…` AND signer CN matches `OK Studio Inc.` |
+| Compromised GitHub asset                                | Authenticode pin: `Status == Valid` AND the signer is the pinned certificate (thumbprint `fc22b522…`, CN `OK Studio Inc.`) or a renewal of it (see *When the certificate is renewed*) |
 | Asset URL points off-host                               | Host whitelist: `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` (only)                                             |
 | Post-redirect host swap                                 | Re-validate `resp.geturl()` after `urlopen` follows redirects                                          |
 | Disk-fill                                               | `_MAX_DOWNLOAD_BYTES = 500 MB` aborts runaway downloads                                                |
@@ -44,6 +44,27 @@ The updater is the highest-value MITM target in the app, a successful attacker g
 | Release-notes injection                                 | `_sanitize_notes` strips C0 controls and caps length to 4 KB                                          |
 
 What's **not** covered: compromise of the EV signing key. That's a build-pipeline / cert-rotation response, not a client-side fix.
+
+### When the certificate is renewed
+
+The pinned certificate expires on 2026-12-31. A renewed one has a different thumbprint, and **every build up to and including 2.0.0 accepts the thumbprint alone**, so those installs refuse any release signed with the renewed certificate, permanently.
+
+Later builds also accept a signature that passes all of these (`updater.py::_is_renewed_certificate`, `src/signer_identity.py`):
+
+- The signature is `Valid`, and the certificate chains to a root trusted by the whole **machine**. `Valid` alone also accepts a root in the current user's store, which any program that user runs can add to. The chain is given the certificates embedded in the installer, which normally completes it offline, but Windows may still go to the network for an issuer or a root it does not have. That lookup shares the check's 30 second budget, and a check that runs out of time refuses the update until the next try. It is only ever started for a certificate that is not the pinned one, so it cannot slow or fail an update signed with the pinned certificate.
+- The certificate carries the EV code signing policy (`2.23.140.1.3`), the one that obliges a CA to verify the fields below.
+- It names OK Studio Inc., registration number `7464649`, in Delaware, US. These belong to the company, so they are the same on every EV certificate issued to it. They are read from the certificate's DER, never from the text Windows prints. Only these four fields (CN, serialNumber, jurisdiction state and country) are read: one of them appearing twice is refused, and nothing else in the subject, repeated or not, can refuse a certificate.
+- The embedded version matches, as for any update.
+
+What this gives up: a CA that wrongly issued an EV certificate in the company's name would now be trusted, where the thumbprint alone would have refused it.
+
+**The pin does not move to the renewed certificate.** `EV_CERT_SHA1_THUMBPRINT` names the 2026 certificate for good, and every later certificate is judged by the rule above, in the release before the renewal and in all the ones after it. Re-pinning would put the same certificate under two rules: the exact CN `OK Studio Inc.` in new builds, the company registration in the build before. A renewal the CA spelled `OK STUDIO INC` would then pass the pre-release check and be refused by every copy of the new build (`tests/test_updater.py::TestThePinStaysOnThe2026Certificate`).
+
+**The renewed certificate must therefore be an EV one issued to the same company.** An organisation-validated certificate, or a cloud signing service that issues them, is refused by every installed copy.
+
+**A release that knows this rule has to be published while the old certificate still works, and stay `latest` for as long as practical.** The updater only ever looks at `releases/latest`, so a 2.0.0 install that has not updated by the time a release signed with the renewed certificate replaces it has to be updated by hand, by downloading the installer.
+
+**That release cannot be replaced once the old certificate has expired**, because nothing signed later can reach an install that knows the thumbprint alone. So it is tested as an update before it is published: build and sign it with time to spare, update a real install of the previous release to it through the updater (not by running the installer by hand), launch the result and type with it, and only then publish. A bridge release that fails on launch strands every older install for good.
 
 ### Install directory and signature hardening (August 2026)
 
