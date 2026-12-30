@@ -39,7 +39,7 @@ The updater is the highest-value MITM target in the app, a successful attacker g
 | Pre-release/garbage tag confusion (`v1.0.3-evil`)       | Regex `^\d+\.\d+\.\d+$` only, pre-release/+build refused                                              |
 | Misnamed asset                                          | Filename pattern locked to `Alpha-OSK-Setup-{version}.exe`                                             |
 | Attacker-writable install directory                     | `InstallDirRegKey HKCU` removed (it was a dangling read of a key nothing in the build ever wrote); `_install_target_dir()` computes the target explicitly and the install runs with `/S /D=<dir>` |
-| Tag confusion across repos                              | Endpoint hard-pinned to `https://api.github.com/repos/owenpkent/alpha-osk-releases/releases/latest` and the `api_url` prefix is checked at call time |
+| Tag confusion across repos                              | Both endpoints hard-pinned to `https://api.github.com/repos/owenpkent/alpha-osk-releases/releases` (`/latest`, and the list `?per_page=10`), and the `api_url` is checked at call time |
 | QML-side URL injection                                  | QML never sees the URL, it only triggers `installUpdate()`; the bridge holds `self._update_info`     |
 | Release-notes injection                                 | `_sanitize_notes` strips C0 controls and caps length to 4 KB                                          |
 
@@ -62,9 +62,11 @@ What this gives up: a CA that wrongly issued an EV certificate in the company's 
 
 **The renewed certificate must therefore be an EV one issued to the same company.** An organisation-validated certificate, or a cloud signing service that issues them, is refused by every installed copy.
 
-**A release that knows this rule has to be published while the old certificate still works, and stay `latest` for as long as practical.** The updater only ever looks at `releases/latest`, so a 2.0.0 install that has not updated by the time a release signed with the renewed certificate replaces it has to be updated by hand, by downloading the installer.
+**2.0.1 is the release that knows this rule, signed while the old certificate still worked, and it stays `latest` for good.** Builds through 2.0.0 ask `releases/latest` and nothing else, and trust only the 2026 certificate, so `latest` has to keep naming the last release signed with it: the day `latest` names a release signed with the renewal, every one of those installs is refused its update, permanently. From 2.0.1 on, the updater also reads the release list and takes the higher version of the two answers (`check_for_update`, `GITHUB_RELEASES_URL`), so later releases do not need the `latest` mark to be found. An old install updates to 2.0.1, and 2.0.1 finds everything after it.
 
-**That release cannot be replaced once the old certificate has expired**, because nothing signed later can reach an install that knows the thumbprint alone. So it is tested as an update before it is published: build and sign it with time to spare, update a real install of the previous release to it through the updater (not by running the installer by hand), launch the result and type with it, and only then publish. A bridge release that fails on launch strands every older install for good.
+**So 2.0.1 itself is published with `--latest`, and every release after it with `--latest=false`.** The flag is never left to the default, and the pointer is read back after every publish (`gh api repos/owenpkent/alpha-osk-releases/releases/latest --jq '.tag_name, .assets[].name'` must name `v2.0.1` and its installer). If a release took the mark, or 2.0.1 never got it, put it right at once: `gh release edit v2.0.1 --repo owenpkent/alpha-osk-releases --latest`. Nothing is lost in between except that old installs were refused an update while it lasted. A list that cannot be read (offline, rate limit, an oversized or malformed answer) leaves the check exactly what it was before 2.0.1, and drafts and pre-releases in the list are never offered.
+
+**That release cannot be replaced once the old certificate has expired**, because nothing signed later can reach an install that knows the thumbprint alone. An installed copy can only discover a release that is already public, so the test has two halves. **Before publishing:** build and sign it with time to spare, run `_verify_signature` on the installer from a checkout of the previous release's tag (the command is under *Renewing the certificate* in [WINDOWS.md](WINDOWS.md); it must print `True`), then install it over a real copy of the previous release the way the updater does (`Alpha-OSK-Setup-X.Y.Z.exe /S /D=<install dir>`), launch the result and type with it. **Straight after publishing:** read the `latest` pointer back, then open a copy still on the previous release and confirm it offers the update, installs it and types after the restart. A bridge release that fails on launch strands every older install for good.
 
 ### Install directory and signature hardening (August 2026)
 
@@ -84,10 +86,12 @@ The simplest path that leverages existing infrastructure.
 
 ### How It Works
 
-1. On startup (3 s after launch, on a background thread), the app calls the GitHub Releases API:
+1. On startup (3 s after launch, on a background thread), the app calls the GitHub Releases API, twice:
    ```
    GET https://api.github.com/repos/owenpkent/alpha-osk-releases/releases/latest
+   GET https://api.github.com/repos/owenpkent/alpha-osk-releases/releases?per_page=10
    ```
+   The first is what every build has asked. The second is there because `latest` is parked on 2.0.1 (see *When the certificate is renewed*). Each record is vetted the same way and the highest version wins.
    This is the **public release-binaries** repo. The source repo (`owenpkent/alpha-osk`) is also public as of 2026-05-16, but the split is preserved because every shipped client is hard-pinned to the releases-repo URL.
 2. Compare the release tag (e.g., `v1.0.2`) against the running version.
 3. If newer, show an in-app banner in the keyboard window offering Install or Later.
