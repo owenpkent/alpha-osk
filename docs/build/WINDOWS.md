@@ -446,8 +446,21 @@ Uses the **same EV certificate and signing workflow** as
 | **Type** | EV (Extended Validation). Shows the verified **OK Studio Inc.** publisher name. Note: EV no longer grants immediate SmartScreen trust (Microsoft removed that in 2024). See *SmartScreen warnings are NOT a signing failure* below. |
 | **Hardware** | SafeNet USB eToken (physical USB key) |
 | **Thumbprint** | `fc22b5221318f3f3f6b3eb2d969d7f99091557bf` |
+| **Expires** | 2026-12-31 23:59:59 UTC. Nothing can be signed with it after that; files already signed stay valid, because they are timestamped. |
 | **Timestamp server** | `http://timestamp.digicert.com` |
 | **Sign script** | `build/windows/sign.py` (retry logic for Defender file locks) |
+
+### Renewing the certificate
+
+1. Order an **EV** code signing certificate for the same legal entity (OK Studio Inc., Delaware registration number 7464649). Installed copies recognise a renewal by those details and refuse anything else: see *When the certificate is renewed* in [AUTO_UPDATE.md](AUTO_UPDATE.md), including which release has to be out first.
+2. Put the new thumbprint in `CERTIFICATE_SHA1` (`build/windows/sign.py`) and in the table above. **Leave `EV_CERT_SHA1_THUMBPRINT` (`src/updater.py`) alone:** it names the 2026 certificate and never moves, so that installed copies and the new build judge the renewed certificate by the same rule (a test fails if it changes).
+3. Before publishing, check that installed copies accept the new installer, and that the new build will accept the one after it. Run this twice, once from a checkout of the previous release's tag and once from the commit being released:
+
+   ```powershell
+   python -c "from pathlib import Path; from src import updater; print(updater._verify_signature(Path(r'C:\path\to\Alpha-OSK-Setup-X.Y.Z.exe'), 'X.Y.Z'))"
+   ```
+
+   It must print `True` both times. `False` from the previous tag means every installed copy would refuse this update; `False` from the new commit means this release could never install the next one.
 
 ### What Gets Signed
 
