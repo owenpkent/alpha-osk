@@ -4,6 +4,10 @@ All notable changes to Alpha-OSK are documented in this file.
 
 ## [Unreleased]
 
+## [2.0.1] (2026-12-30)
+
+**Install this one before the next.** The certificate that signs Alpha-OSK expires on 31 December 2026, and this release teaches the keyboard to accept its renewal. Versions up to 2.0.0 cannot install anything signed with the new certificate, so a copy that skips 2.0.1 will have to be updated by downloading the installer. The rest is fixes: updates from a PowerShell 7 window, Linux and Wayland typing, dictation runs that lost speech, and shortcuts and Backspace that left the suggestions out of step.
+
 ### Fixed
 - **Updates keep working after our signing certificate is renewed.** The keyboard only accepted updates signed with one exact certificate, which expires on 31 December 2026. It now also accepts a renewed one, as long as it was issued to the same registered company. **Install this version before the next one comes out:** older versions cannot install anything signed with the new certificate, and would have to be updated by downloading the installer.
 - **Updates no longer fail when the keyboard was started from a PowerShell 7 window.** The signature check runs in Windows PowerShell, which could not load its own modules with PowerShell 7's module path inherited, so every update was refused.
