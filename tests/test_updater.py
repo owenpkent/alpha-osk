@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -421,6 +422,18 @@ class TestTheReleaseListIsReadToo:
         big = json.dumps([_release("9.9.9", body="x" * updater._MAX_LIST_RESPONSE_BYTES)])
         api(_release("2.0.1"), big.encode())
         assert check_for_update(current_version="2.0.0").version == "2.0.1"
+
+    def test_a_response_cut_off_mid_body_is_one_more_failure(self, api):
+        """``IncompleteRead`` is an HTTPException, not a URLError or an OSError.
+        Either request may end that way without costing the other's answer."""
+        cut = http.client.IncompleteRead(b"[{")
+        api(_release("2.0.1"), cut)
+        assert check_for_update(current_version="2.0.0").version == "2.0.1"
+        asked = api(cut, [_release("2.0.2")])
+        assert check_for_update(current_version="2.0.1").version == "2.0.2"
+        assert asked == [updater.GITHUB_API_URL, updater.GITHUB_RELEASES_URL]
+        api(cut, cut)
+        assert check_for_update(current_version="2.0.0") is None
 
     def test_latest_failing_does_not_cost_the_list_its_answer(self, api):
         api(urllib.error.URLError("no route"), [_release("2.0.2")])
