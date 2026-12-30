@@ -99,7 +99,14 @@ def _protect_unloaded(path: Path) -> None:
     if path.exists():
         if key in _unopened:
             raise OSError(f"{path.name} could not be opened when it was loaded, so it is kept")
-        aside = path.with_name(f"{path.name}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        aside = path.with_name(f"{path.name}.damaged-{stamp}")
+        extra = 1
+        # The name is good to the second, and a copy already kept is the
+        # user's data too: never replace it with a later one.
+        while aside.exists():
+            extra += 1
+            aside = path.with_name(f"{path.name}.damaged-{stamp}-{extra}")
         os.replace(path, aside)
         _logger.warning("%s was damaged; kept as %s", path.name, aside.name)
     load_succeeded(path)

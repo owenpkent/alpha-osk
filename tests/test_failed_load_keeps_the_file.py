@@ -284,6 +284,18 @@ class TestTheWriters:
         atomic_write_text(path, "new")
         assert len(damaged_copies(path)) == 1
 
+    def test_two_copies_in_one_second_are_both_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(atomic_write.time, "strftime", lambda _format: "20260101-000000")
+        path = tmp_path / "store.json"
+        for text in ("first", "second", "third"):
+            path.write_text(text, encoding="utf-8")
+            atomic_write.load_failed(path)
+            atomic_write_text(path, "new")
+        kept = sorted(copy.read_text(encoding="utf-8") for copy in damaged_copies(path))
+        assert kept == ["first", "second", "third"]
+
     def test_the_library_writer_follows_the_same_rule(self, tmp_path: Path) -> None:
         path = tmp_path / "store.zip"
         path.write_bytes(b"old")
