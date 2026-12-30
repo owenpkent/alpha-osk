@@ -63,7 +63,7 @@ import logging
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from .atomic_write import atomic_write_json, load_failed, load_succeeded
+from .atomic_write import atomic_write_json, is_unopened, load_failed, load_succeeded
 from .platform import get_config_dir
 
 _logger = logging.getLogger("KeyActions")
@@ -409,6 +409,9 @@ class KeyActionStore:
         self._path = Path(path)
         self._actions: Dict[str, dict] = {}
         self._loaded = False
+        #: Why the last change was not saved: "" (no save problem),
+        #: "unreadable" (the file could not be opened at load) or "write".
+        self.save_problem = ""
 
     # --- Persistence ---------------------------------------------------
 
@@ -448,8 +451,8 @@ class KeyActionStore:
             if cleaned is not None:
                 self._actions[key] = cleaned
 
-    def save(self) -> None:
-        """Write assignments to disk atomically (tempfile then rename).
+    def save(self) -> bool:
+        """Write assignments to disk atomically.  Returns whether it was written.
 
         Routed through ``atomic_write.atomic_write_json`` rather than a
         hand-rolled ``open`` + ``tmp.replace``: that helper flushes and
@@ -464,6 +467,18 @@ class KeyActionStore:
             atomic_write_json(self._path, payload, indent=2, ensure_ascii=False)
         except OSError as exc:
             _logger.warning("Failed to save key actions: %s", exc)
+            self.save_problem = "unreadable" if is_unopened(self._path) else "write"
+            return False
+        self.save_problem = ""
+        return True
+
+    def _commit(self, actions: Dict[str, dict]) -> bool:
+        """Adopt *actions* only if they reach disk."""
+        previous, self._actions = self._actions, actions
+        if self.save():
+            return True
+        self._actions = previous
+        return False
 
     # --- Accessors -----------------------------------------------------
 
@@ -497,6 +512,7 @@ class KeyActionStore:
         ``acceptSnippetOffer`` and ``setSnippet`` were both given bool
         returns for.
         """
+        self.save_problem = ""
         key = str(key).lower()
         if key not in FUNCTION_KEYS:
             return False
@@ -507,9 +523,7 @@ class KeyActionStore:
             self.load()
         if self._actions.get(key) == cleaned:
             return False
-        self._actions[key] = cleaned
-        self.save()
-        return True
+        return self._commit({**self._actions, key: cleaned})
 
     def clear(self, key: str) -> bool:
         """Drop *key*'s assignment.  Returns True if there was one."""
@@ -517,10 +531,10 @@ class KeyActionStore:
         if not self._loaded:
             self.load()
         if key not in self._actions:
+            # Nothing in memory says nothing about a file never read.
+            self.save_problem = "unreadable" if is_unopened(self._path) else ""
             return False
-        del self._actions[key]
-        self.save()
-        return True
+        return self._commit({k: v for k, v in self._actions.items() if k != key})
 
     def reload_from_disk(self) -> None:
         """Re-read key_actions.json, discarding what is in memory.

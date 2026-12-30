@@ -32,6 +32,7 @@ try:
 except ImportError as exc:  # pragma: no cover - environment-dependent
     pytest.skip(f"Qt GUI libraries unavailable ({exc})", allow_module_level=True)
 
+from src.dictation.history import DictationHistory
 from src.keyboard_bridge import KeyboardBridge  # noqa: E402
 from tests.qml_context import install_context_properties  # noqa: E402
 from tests.qt_settings_scope import TEST_APP, TEST_ORG  # noqa: E402
@@ -90,6 +91,9 @@ class FakeHistory:
 
     def usage_bytes(self):
         return 0
+
+    def recovery(self):
+        return {"files": 0, "recordings": 0, "bytes": 0}
 
 
 @pytest.fixture
@@ -753,6 +757,38 @@ class TestTheHistoryList:
         _, warnings, _, window, panel = self._open(qml_root)
         worst = _max_right_edge(panel, window.property("contentItem"))
         assert worst <= window.width() + SETTINGS_WIDTH_SLACK
+        assert _real_warnings(warnings) == []
+
+
+class TestRetainedRecordingsCanBeSeenAndCleared:
+    def test_with_no_entries_after_a_restart(self, qml_root, tmp_path):
+        folder = tmp_path / "history"
+        folder.mkdir()
+        root, warnings, bridge = qml_root
+        _configure(root, bridge)
+        (folder / "index.json").write_text('{"half', encoding="utf-8")
+        (folder / f"{'a' * 16}.wav").write_bytes(b"x" * 20_000)
+        first = DictationHistory(folder)
+        first.delete(first.add("dictate", "new", "new", False, 1.0, None))
+        bridge._dictation_history = DictationHistory(folder)
+        window, panel = _dictation_panel(root)
+        _settle_view(window, panel, "dictation")
+
+        line = _by_name(panel, "dictationHistoryRecovery")[0]
+        assert line.property("visible") is True
+        assert line.property("text") == "1 recording could not be read (under 1 MB kept)."
+        assert _evaluate(line, "textFormat === Text.PlainText") is True
+        assert _by_name(panel, "dictationHistoryEmpty")[0].property("visible") is False
+        clear = _by_name(panel, "dictationHistoryClearAll")[0]
+        assert clear.property("visible") is True
+
+        _call(clear, "clicked()")
+        _call(clear, "clicked()")
+        _wait_ms(150)
+        assert [p.name for p in folder.iterdir()] == ["index.json"]
+        assert line.property("visible") is False
+        assert clear.property("visible") is False
+        assert _by_name(panel, "dictationHistoryEmpty")[0].property("visible") is True
         assert _real_warnings(warnings) == []
 
 

@@ -266,7 +266,20 @@ Window {
         // the snippet it opened for.
         menuIndex = target
         page = Math.floor(target / pageSize)
-        keyboard.moveSnippet(from, dir)
+        if (!keyboard.moveSnippet(from, dir)) {
+            menuIndex = from
+            page = Math.floor(from / pageSize)
+            reportRefused()
+        }
+    }
+
+    // After a change the store refused: say why.
+    function reportRefused() {
+        var why = keyboard.getSnippetSaveProblem()
+        if (why === "unreadable")
+            problem(qsTr("The file could not be read at startup. Restart the keyboard to save changes."))
+        else
+            problem(qsTr("Could not save that snippet"))
     }
 
     function activeField() {
@@ -374,10 +387,14 @@ Window {
             // never happened, the exact failure acceptSnippetOffer
             // was given a bool return for.
             if (keyboard.setSnippet(editingIndex, snipLabelField.text.trim(),
-                                    snipValueField.text))
+                                    snipValueField.text)) {
                 saved()
-            else
-                problem(qsTr("Could not save that snippet"))
+            } else {
+                reportRefused()
+                // Not written to disk: keep what was typed on screen.
+                if (keyboard.getSnippetSaveProblem() !== "")
+                    return
+            }
         }
         endEdit()
     }
@@ -972,7 +989,8 @@ Window {
                     onClicked: {
                         if (!keyboard) return
                         var before = snippetsWindow.snippetList.length
-                        keyboard.addSnippet()
+                        if (!keyboard.addSnippet())
+                            snippetsWindow.reportRefused()
                         snippetsWindow.refresh()
                         if (snippetsWindow.snippetList.length > before) {
                             var added = snippetsWindow.snippetList.length - 1
@@ -1163,7 +1181,8 @@ Window {
                         hover: Qt.lighter(snippetsWindow.danger, 1.12)
                         hairline: snippetsWindow.danger
                         onActivated: {
-                            if (keyboard) keyboard.deleteSnippet(snippetsWindow.menuIndex)
+                            if (keyboard && !keyboard.deleteSnippet(snippetsWindow.menuIndex))
+                                snippetsWindow.reportRefused()
                             snippetsWindow.closeMenu()
                         }
                     }

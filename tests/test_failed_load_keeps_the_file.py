@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -291,3 +292,166 @@ class TestTheWriters:
             tmp.write_bytes(b"new")
         assert path.read_bytes() == b"old"
         assert [p.name for p in tmp_path.iterdir()] == ["store.zip"]
+
+
+def _wav(directory: Path, char: str, size: int = 20_000) -> Path:
+    path = directory / f"{char * 16}.wav"
+    path.write_bytes(b"x" * size)
+    return path
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda entries: entries[0].update(result=None),
+        lambda entries: entries[0].update(id="../escape"),
+        lambda entries: entries.append(dict(entries[0])),
+    ],
+    ids=["bad_field", "bad_id", "duplicate"],
+)
+def test_one_rejected_entry_costs_no_audio(tmp_path: Path, spoil: Callable) -> None:
+    store = DictationHistory(tmp_path)
+    first = store.add("dictate", "one", "one", False, 1.0, b"\0\0" * 16000)
+    second = store.add("dictate", "two", "two", False, 1.0, b"\0\0" * 16000)
+    index = tmp_path / "index.json"
+    data = json.loads(index.read_text(encoding="utf-8"))
+    spoil(data["entries"])
+    index.write_text(json.dumps(data), encoding="utf-8")
+    original = index.read_bytes()
+
+    reopened = DictationHistory(tmp_path)
+    assert reopened.count() >= 1  # the usable entries are kept
+    reopened.add("dictate", "three", "three", False, 1.0, None)
+    DictationHistory(tmp_path).count()  # and the launch after that
+
+    assert (tmp_path / f"{first}.wav").exists() and (tmp_path / f"{second}.wav").exists()
+    assert damaged_copies(index)[0].read_bytes() == original
+
+
+class TestRetainedRecordings:
+    def test_they_are_counted_after_a_restart_with_no_entries(self, tmp_path: Path) -> None:
+        (tmp_path / "index.json").write_text(DAMAGED, encoding="utf-8")
+        _wav(tmp_path, "a")
+        store = DictationHistory(tmp_path)
+        store.delete(store.add("dictate", "new", "new", False, 1.0, None))
+
+        store = DictationHistory(tmp_path)
+        assert store.count() == 0
+        size = 20_000 + len(DAMAGED)
+        assert store.recovery() == {"files": 2, "recordings": 1, "bytes": size}
+        assert store.usage_bytes() > size
+        assert store.clear() == 0
+        assert store.recovery() == {"files": 0, "recordings": 0, "bytes": 0}
+        assert [p.name for p in tmp_path.iterdir()] == ["index.json"]
+
+    def test_a_damaged_index_still_in_place_counts(self, tmp_path: Path) -> None:
+        (tmp_path / "index.json").write_text(DAMAGED, encoding="utf-8")
+        assert DictationHistory(tmp_path).recovery()["files"] == 1
+
+    def test_a_healthy_history_has_none(self, tmp_path: Path) -> None:
+        DictationHistory(tmp_path).add("dictate", "a", "a", False, 1.0, b"\0\0" * 100)
+        assert DictationHistory(tmp_path).recovery()["files"] == 0
+
+    def test_clearing_reports_what_it_could_not_delete(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "index.json").write_text(DAMAGED, encoding="utf-8")
+        stuck = _wav(tmp_path, "a")
+        real = Path.unlink
+
+        def _unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+            if self.name == stuck.name:
+                raise PermissionError(13, "in use")
+            real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", _unlink)
+        store = DictationHistory(tmp_path)
+        assert store.clear() == 1
+        assert store.recovery()["recordings"] == 1
+
+
+class TestTheCharacterModel:
+    """It learns from typing too, so it gets the same protection."""
+
+    @staticmethod
+    def _predictor(directory: Path) -> Any:
+        from src.prediction.hybrid_predictor import HybridPredictor
+
+        return HybridPredictor(model_dir=directory, enable_llm=False)
+
+    def test_a_locked_file_survives_the_save_on_quit(self, tmp_path: Path, locked: Any) -> None:
+        first = self._predictor(tmp_path)
+        first.learn("zorblax")
+        first.save()
+        path = tmp_path / "ppm_model.json"
+        good = path.read_bytes()
+        release = locked(path)
+        second = self._predictor(tmp_path)
+        release()
+        with pytest.raises(OSError):
+            second.save()
+        assert path.read_bytes() == good
+
+    def test_a_damaged_file_is_kept_until_cleared(self, tmp_path: Path) -> None:
+        path = tmp_path / "ppm_model.json"
+        path.write_text(DAMAGED, encoding="utf-8")
+        predictor = self._predictor(tmp_path)
+        predictor.save()
+        assert damaged_copies(path)[0].read_text(encoding="utf-8") == DAMAGED
+        predictor.clear_user_data()
+        assert damaged_copies(path) == []
+
+
+def test_an_idle_session_leaves_the_model_file_alone(tmp_path: Path) -> None:
+    from src.prediction.hybrid_predictor import HybridPredictor
+
+    first = HybridPredictor(model_dir=tmp_path, enable_llm=False)
+    first.learn("zorblax")
+    first.save()
+    path = tmp_path / "ngram_model.json"
+    then = 10**18
+    os.utime(path, ns=(then, then))
+    good = path.read_bytes()
+
+    second = HybridPredictor(model_dir=tmp_path, enable_llm=False)
+    assert second.save_learned() is False
+    assert (path.stat().st_mtime_ns, path.read_bytes()) == (then, good)
+    second.learn("zorblax")
+    assert second.save_learned() is True
+
+
+@pytest.mark.parametrize("kind", ["snippets", "key_actions"])
+def test_a_refused_change_is_reported_and_not_adopted(
+    tmp_path: Path, locked: Any, kind: str
+) -> None:
+    path = tmp_path / "store.json"
+    action = {"type": "text", "text": "q"}
+    if kind == "snippets":
+        SnippetStore(path).load()
+    else:
+        KeyActionStore(path).set("F14", action)
+    good = path.read_bytes()
+    release = locked(path)
+    if kind == "snippets":
+        store = SnippetStore(path)
+        store.load()
+        release()
+        before = store.get_all()
+        attempts = [
+            lambda: store.set(0, "L", "V"),
+            lambda: store.set_color(0, "red"),
+            lambda: store.add("L", "V"),
+            lambda: store.delete(0),
+            lambda: store.move(0, 1),
+        ]
+    else:
+        store = KeyActionStore(path)
+        store.load()
+        release()
+        before = store.get_all()
+        attempts = [lambda: store.set("F13", action), lambda: store.clear("F14")]
+    for attempt in attempts + attempts:  # a second Save is no more true
+        assert attempt() is False
+        assert store.save_problem == "unreadable"
+    assert store.get_all() == before
+    assert path.read_bytes() == good

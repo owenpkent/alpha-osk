@@ -1351,6 +1351,9 @@ Window {
     // the UI thread for seconds.  Hidden, the model is dropped, and opening
     // the page reads it afresh.  Only the newest `dictationHistoryShown` are
     // fetched; "Show more" grows that.
+    readonly property string unreadableFileText:
+        qsTr("The file could not be read at startup. Restart the keyboard to save changes.")
+
     readonly property bool dictationHistoryLive:
         root.showSettings && typeof settingsPanel !== "undefined" && settingsPanel !== null
         && settingsPanel.currentView === "dictation"
@@ -1368,6 +1371,7 @@ Window {
         settingsPanel.dictationHistory = keyboard.getDictationHistoryPage(settingsPanel.dictationHistoryShown)
         settingsPanel.dictationHistoryCount = keyboard.getDictationHistoryCount()
         settingsPanel.dictationHistoryUsageBytes = keyboard.getDictationHistoryUsageBytes()
+        settingsPanel.dictationHistoryRecovery = keyboard.getDictationHistoryRecovery()
         settingsPanel.dictationHistoryConfirm = ""
     }
 
@@ -5076,7 +5080,10 @@ Window {
             inkOnFn: root.inkOn
             savedFn: function() { editSavedToast.flash() }
             problemFn: function() {
-                snippetProblemToast.flash(qsTr("That key action could not be saved"))
+                snippetProblemToast.flash(
+                    keyboard.getKeyActionSaveProblem() === "unreadable"
+                    ? root.unreadableFileText
+                    : qsTr("That key action could not be saved"))
             }
             bgColor: Qt.darker(root.themeBackground, 1.08)
             fieldColor: Qt.darker(root.themeKeyColor, 1.25)
@@ -5550,6 +5557,15 @@ Window {
                             // believing their email was stored when it
                             // was not.
                             var saved = keyboard.acceptSnippetOffer()
+                            var problem = saved ? "" : keyboard.getSnippetSaveProblem()
+                            // Not written: the offer stays up, value and all.
+                            if (problem !== "") {
+                                snippetProblemToast.flash(
+                                    problem === "unreadable"
+                                    ? root.unreadableFileText
+                                    : qsTr("Could not save that snippet"))
+                                return
+                            }
                             snippetOfferToast.dismiss()
                             if (saved) {
                                 editSavedToast.flash()
@@ -6433,7 +6449,10 @@ Window {
                 } else if (setting === "dictationHistoryDelete") {
                     if (keyboard) keyboard.deleteDictationHistory(value)
                 } else if (setting === "dictationHistoryClear") {
-                    if (keyboard) keyboard.clearDictationHistory()
+                    var left = keyboard ? keyboard.clearDictationHistory() : 0
+                    if (left > 0)
+                        dictationErrorToast.flash(
+                            qsTr("%1 history files could not be deleted. Close anything using them, then try again.").arg(left))
                 } else if (setting === "dictationHistoryOpenFolder") {
                     // Silent on success: the folder opening is its own feedback.
                     if (keyboard && !keyboard.openDictationHistoryFolder())

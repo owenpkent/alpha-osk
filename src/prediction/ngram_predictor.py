@@ -162,6 +162,8 @@ class NgramPredictor:
         self.profile = profile
         # Digest of the last text written, for save(only_if_changed=True).
         self._saved_digest: Optional[bytes] = None
+        # Whether a saved model has been read in full.
+        self.loaded = False
         # Unigram: word -> frequency (MERGED VIEW — base + user).  Kept
         # for backwards compatibility; predict() uses the split tables
         # below.  External callers (hybrid_predictor._is_valid_word) rely
@@ -2023,6 +2025,24 @@ class NgramPredictor:
         *only_if_changed* skips the write when nothing was learned since
         the last save, so a periodic save costs an idle disk nothing.
         """
+        text = self._serialize()
+        digest = self._digest(text)
+        if only_if_changed and digest == self._saved_digest:
+            return False
+        atomic_write_text(path, text)
+        self._saved_digest = digest
+        _logger.info("Model saved to %s", path)
+        return True
+
+    def mark_saved(self) -> None:
+        """Treat the current state as saved, so only later learning is written."""
+        self._saved_digest = self._digest(self._serialize())
+
+    @staticmethod
+    def _digest(text: str) -> bytes:
+        return hashlib.blake2b(text.encode("ascii")).digest()
+
+    def _serialize(self) -> str:
         data = {
             "unigrams": dict(self.unigrams),
             # Only the user's half of the context tables is written.  The
@@ -2049,14 +2069,7 @@ class NgramPredictor:
             "candidate_last_seen": dict(self._candidate_last_seen),
         }
         # A NaN is refused here for the reason atomic_write_json refuses it.
-        text = json.dumps(data, allow_nan=False)
-        digest = hashlib.blake2b(text.encode("ascii")).digest()
-        if only_if_changed and digest == self._saved_digest:
-            return False
-        atomic_write_text(path, text)
-        self._saved_digest = digest
-        _logger.info("Model saved to %s", path)
-        return True
+        return json.dumps(data, allow_nan=False)
 
     # Defensive bounds on saved-model shape.  A legitimate model grown
     # through normal typing stays well under these limits; values beyond
@@ -2363,6 +2376,7 @@ class NgramPredictor:
                 len(self.capitalization),
             )
             load_succeeded(path)
+            self.loaded = True
         except Exception as e:
             load_failed(path, e)
             _logger.warning("Failed to load model from %s: %s", path, e)

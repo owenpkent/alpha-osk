@@ -8,6 +8,7 @@ don't want tests injecting real keystrokes.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,6 +27,23 @@ from src.snippets import SnippetStore
 
 # Taken at import, before conftest's session fixture swaps in its stub.
 _REAL_WINDOW_IS_GAME = kb._window_is_game
+
+
+@pytest.fixture
+def qapp():
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QGuiApplication
+
+    from tests.qt_settings_scope import TEST_APP, TEST_ORG
+
+    app = QGuiApplication.instance()
+    if app is None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        QCoreApplication.setOrganizationName(TEST_ORG)
+        QCoreApplication.setApplicationName(TEST_APP)
+        app = QGuiApplication([])
+    assert QCoreApplication.organizationName() == TEST_ORG
+    return app
 
 
 @pytest.fixture
@@ -6695,6 +6713,11 @@ class TestBackspaceRetractsOnlyTheBoundaryItBackspacedOver:
 class TestLearningIsSavedWhileRunning:
     """The model used to reach disk only on quit, so a crash or a power cut
     lost everything learned since launch."""
+
+    @pytest.fixture
+    def bridge(self, qapp, bridge: KeyboardBridge) -> KeyboardBridge:
+        """A QTimer only runs under an application, built before the bridge."""
+        return bridge
 
     @pytest.fixture
     def saves(self, bridge: KeyboardBridge, monkeypatch) -> dict:

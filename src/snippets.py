@@ -58,7 +58,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .atomic_write import atomic_write_json, load_failed, load_succeeded
+from .atomic_write import atomic_write_json, is_unopened, load_failed, load_succeeded
 from .platform import get_config_dir
 
 _logger = logging.getLogger("Snippets")
@@ -158,6 +158,9 @@ class SnippetStore:
         self._path = Path(path)
         self._snippets: List[Dict[str, str]] = []
         self._loaded = False
+        #: Why the last change was not saved: "" (no save problem),
+        #: "unreadable" (the file could not be opened at load) or "write".
+        self.save_problem = ""
 
     # --- Persistence ---------------------------------------------------
 
@@ -216,13 +219,25 @@ class SnippetStore:
         # didn't deliberately create.
         self._snippets = cleaned if cleaned else self._default_snippets()
 
-    def save(self) -> None:
-        """Write snippets to disk atomically (tempfile then rename)."""
+    def save(self) -> bool:
+        """Write snippets to disk atomically.  Returns whether it was written."""
         payload = {"version": SCHEMA_VERSION, "snippets": self._snippets}
         try:
             atomic_write_json(self._path, payload, indent=2, ensure_ascii=False)
         except OSError as exc:
             _logger.warning("Failed to save snippets: %s", exc)
+            self.save_problem = "unreadable" if is_unopened(self._path) else "write"
+            return False
+        self.save_problem = ""
+        return True
+
+    def _commit(self, snippets: List[Dict[str, str]]) -> bool:
+        """Adopt *snippets* only if they reach disk."""
+        previous, self._snippets = self._snippets, snippets
+        if self.save():
+            return True
+        self._snippets = previous
+        return False
 
     # --- Seeding -------------------------------------------------------
 
@@ -260,16 +275,17 @@ class SnippetStore:
         """
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if not (0 <= index < len(self._snippets)):
             return False
         existing = self._snippets[index].get("color", "")
-        self._snippets[index] = {
+        changed = list(self._snippets)
+        changed[index] = {
             "label": _clean_label(label),
             "value": _clean_value(value),
             "color": existing if color is None else _clean_color(color),
         }
-        self.save()
-        return True
+        return self._commit(changed)
 
     def set_color(self, index: int, color: str) -> bool:
         """Tag the snippet at *index*.  Returns True if the tag changed.
@@ -281,40 +297,38 @@ class SnippetStore:
         """
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if not (0 <= index < len(self._snippets)):
             return False
         cleaned = _clean_color(color)
         if self._snippets[index].get("color", "") == cleaned:
             return False
-        self._snippets[index]["color"] = cleaned
-        self.save()
-        return True
+        changed = list(self._snippets)
+        changed[index] = {**changed[index], "color": cleaned}
+        return self._commit(changed)
 
     def add(self, label: str = "", value: str = "", color: str = "") -> bool:
         """Append a new snippet.  Returns False if at the size cap."""
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if len(self._snippets) >= MAX_SNIPPETS:
             return False
-        self._snippets.append(
-            {
-                "label": _clean_label(label),
-                "value": _clean_value(value),
-                "color": _clean_color(color),
-            }
-        )
-        self.save()
-        return True
+        added = {
+            "label": _clean_label(label),
+            "value": _clean_value(value),
+            "color": _clean_color(color),
+        }
+        return self._commit([*self._snippets, added])
 
     def delete(self, index: int) -> bool:
         """Remove the snippet at *index*.  Returns True on change."""
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if not (0 <= index < len(self._snippets)):
             return False
-        del self._snippets[index]
-        self.save()
-        return True
+        return self._commit(self._snippets[:index] + self._snippets[index + 1 :])
 
     def move(self, index: int, direction: int) -> bool:
         """Move the snippet at *index* up (-1) or down (+1) one position.
@@ -323,6 +337,7 @@ class SnippetStore:
         """
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if direction not in (-1, 1):
             return False
         target = index + direction
@@ -330,12 +345,9 @@ class SnippetStore:
             return False
         if not (0 <= target < len(self._snippets)):
             return False
-        self._snippets[index], self._snippets[target] = (
-            self._snippets[target],
-            self._snippets[index],
-        )
-        self.save()
-        return True
+        changed = list(self._snippets)
+        changed[index], changed[target] = changed[target], changed[index]
+        return self._commit(changed)
 
     def reload_from_disk(self) -> None:
         """Re-read snippets.json from disk (used after a data import)."""

@@ -62,6 +62,11 @@ def load_failed(path: Path, error: BaseException | None = None) -> None:
     (_unopened if isinstance(error, OSError) else _damaged).add(_key(path))
 
 
+def is_unopened(path: Path) -> bool:
+    """Whether saves to *path* are refused because it could not be opened."""
+    return _key(path) in _unopened and path.exists()
+
+
 def damaged_copies(path: Path) -> list[Path]:
     """The damaged versions of *path* that were moved aside."""
     try:

@@ -3647,12 +3647,12 @@ class KeyboardBridge(QObject):
         user walks away believing their email is stored.  QML now flashes
         the confirmation only on True.
         """
+        self._snippets.save_problem = ""
         offer = self._pending_snippet_offer
         self._pending_snippet_offer = None
         if offer is None:
             return False
         kind, value = offer
-        self._remember_offered(value)
         label = label_for_kind(kind)
         existing = self._snippets.get_all()
 
@@ -3662,7 +3662,10 @@ class KeyboardBridge(QObject):
             if snippet.get("value", "").strip():
                 break  # slot taken — fall through to the numbered append
             if not self._snippets.set(index, snippet.get("label") or label, value):
+                # Refused by the disk: the offer stays up, unanswered.
+                self._pending_snippet_offer = offer
                 return False
+            self._remember_offered(value)
             self.snippetsChanged.emit(self._snippets.get_all())
             _logger.info("Snippet offer accepted into existing slot (kind=%s)", kind)
             return True
@@ -3674,8 +3677,13 @@ class KeyboardBridge(QObject):
             1 for s in existing if s.get("label", "").strip().lower().startswith(label.lower())
         )
         if not self._snippets.add(f"{label} {taken + 1}" if taken else label, value):
-            _logger.info("Snippet offer could not be saved: snippet list is full")
+            if self._snippets.save_problem:
+                self._pending_snippet_offer = offer
+            else:
+                self._remember_offered(value)
+                _logger.info("Snippet offer could not be saved: snippet list is full")
             return False
+        self._remember_offered(value)
         self.snippetsChanged.emit(self._snippets.get_all())
         _logger.info("Snippet offer accepted into new slot (kind=%s)", kind)
         return True
@@ -3802,11 +3810,18 @@ class KeyboardBridge(QObject):
         clipboard.setText(text)
         return True
 
-    @Slot(int, str)
-    def setSnippetColor(self, index: int, color: str) -> None:
+    @Slot(result=str)
+    def getSnippetSaveProblem(self) -> str:
+        """Why the last snippet change was not saved, or "" if that is not why."""
+        return self._snippets.save_problem
+
+    @Slot(int, str, result=bool)
+    def setSnippetColor(self, index: int, color: str) -> bool:
         """Tag the snippet at *index* with a colour (empty name clears it)."""
-        if self._snippets.set_color(index, color):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.set_color(index, color):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
     @Slot(result="QStringList")
     def getSnippetColors(self) -> List[str]:
@@ -3830,23 +3845,29 @@ class KeyboardBridge(QObject):
         """
         return MAX_SNIPPETS
 
-    @Slot()
-    def addSnippet(self) -> None:
+    @Slot(result=bool)
+    def addSnippet(self) -> bool:
         """Append a new blank snippet (for the user to fill in) and notify QML."""
-        if self._snippets.add("New", ""):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.add("New", ""):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
-    @Slot(int)
-    def deleteSnippet(self, index: int) -> None:
+    @Slot(int, result=bool)
+    def deleteSnippet(self, index: int) -> bool:
         """Remove the snippet at *index* and notify QML."""
-        if self._snippets.delete(index):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.delete(index):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
-    @Slot(int, int)
-    def moveSnippet(self, index: int, direction: int) -> None:
+    @Slot(int, int, result=bool)
+    def moveSnippet(self, index: int, direction: int) -> bool:
         """Move the snippet at *index* up (-1) or down (+1) one position."""
-        if self._snippets.move(index, direction):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.move(index, direction):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
     # --- Programmable function keys ------------------------------------
     #
@@ -3999,6 +4020,11 @@ class KeyboardBridge(QObject):
         # both are real failures the user has to be told about.
         cleaned = clean_action(dict(payload))
         return cleaned is not None and self._key_actions.get(key_name) == cleaned
+
+    @Slot(result=str)
+    def getKeyActionSaveProblem(self) -> str:
+        """Why the last key action change was not saved, or ""."""
+        return self._key_actions.save_problem
 
     @Slot(str, result=bool)
     def clearKeyAction(self, key_name: str) -> bool:
@@ -5662,6 +5688,11 @@ class KeyboardBridge(QObject):
         """Bytes the history uses on disk (recordings plus index), never a path."""
         return float(self._history_store().usage_bytes())
 
+    @Slot(result="QVariantMap")
+    def getDictationHistoryRecovery(self) -> Dict[str, float]:
+        """Retained files no listed entry accounts for: counts and bytes."""
+        return {k: float(v) for k, v in self._history_store().recovery().items()}
+
     @Slot(bool)
     def setDictationHistoryEnabled(self, enabled: bool) -> None:
         self._dictation_config.history_enabled = bool(enabled)
@@ -5711,11 +5742,13 @@ class KeyboardBridge(QObject):
             self.dictationHistoryChanged.emit()
         return ok
 
-    @Slot()
-    def clearDictationHistory(self) -> None:
+    @Slot(result=int)
+    def clearDictationHistory(self) -> int:
+        """Delete the history.  Returns how many files could not be deleted."""
         self.stopDictationPlayback()
-        self._history_store().clear()
+        left = self._history_store().clear()
         self.dictationHistoryChanged.emit()
+        return left
 
     @Slot(result=bool)
     def openDictationHistoryFolder(self) -> bool:

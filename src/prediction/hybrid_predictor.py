@@ -257,6 +257,13 @@ class HybridPredictor(QObject):
             # Load LLM in background
             self._load_llm_async()
 
+        # What loaded, plus the base tables, is what an idle session holds:
+        # record it so the first periodic save writes nothing.  Serialised
+        # here, on the loader thread, never on the UI thread.
+        if self._ngram.loaded:
+            self._ngram.mark_saved()
+            self._checkpoint()
+
         # Current context for tracking
         self._current_context = ""
         self._pending_refinement = False
@@ -1270,8 +1277,9 @@ class HybridPredictor(QObject):
     def save_learned(self) -> bool:
         """Save what the user taught, if any of it is new.  Returns whether it wrote.
 
-        The cheap save for a timer: the character model is left out because
-        it is trained on the shipped corpus only, so it holds nothing typed.
+        The save for a timer: n-gram learning only.  The character model
+        learns from typing too, but it is out of the merge, so serialising
+        its trie on the UI thread buys no suggestion; it is saved on quit.
         """
         return self._ngram.save(self._model_dir / "ngram_model.json", only_if_changed=True)
 
@@ -1545,6 +1553,7 @@ class HybridPredictor(QObject):
         """Clear all user-learned data and rebuild base dictionaries."""
         self._ngram.clear_user_data()
         forget_failed_load(self._model_dir / "ngram_model.json")
+        forget_failed_load(self._model_dir / "ppm_model.json")
         # Reload base dictionary and common n-grams
         self._ngram.load_base_dictionary()
         self._ngram.load_common_bigrams()

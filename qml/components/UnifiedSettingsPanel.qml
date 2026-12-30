@@ -145,6 +145,7 @@ Item {
     property int dictationHistoryLimitMb: 200    // 0 = no limit
     property var dictationHistoryLimits: []      // MB choices, 0 last, see getDictationSettings()
     property double dictationHistoryUsageBytes: 0
+    property var dictationHistoryRecovery: ({ files: 0, recordings: 0, bytes: 0 })
     property bool dictationHistoryEnabled: true
     property bool dictationAutoCopy: true
     property var dictationHistory: []            // newest page first, see getDictationHistoryPage()
@@ -3614,10 +3615,31 @@ Item {
                                     objectName: "dictationHistoryEmpty"
                                     Layout.fillWidth: true
                                     visible: unifiedSettings.dictationHistoryCount === 0
+                                             && unifiedSettings.dictationHistoryRecovery.files === 0
                                     text: "Nothing saved yet."
                                     textFormat: Text.PlainText
                                     color: "#888"
                                     font.pixelSize: 11
+                                }
+
+                                Text {
+                                    objectName: "dictationHistoryRecovery"
+                                    Layout.fillWidth: true
+                                    visible: unifiedSettings.dictationHistoryRecovery.files > 0
+                                    text: {
+                                        var r = unifiedSettings.dictationHistoryRecovery
+                                        var size = r.bytes < 1048576
+                                                   ? "under 1 MB"
+                                                   : Math.round(r.bytes / 1048576) + " MB"
+                                        var what = r.recordings === 0 ? "Some saved history"
+                                                   : r.recordings === 1 ? "1 recording"
+                                                   : r.recordings + " recordings"
+                                        return what + " could not be read (" + size + " kept)."
+                                    }
+                                    textFormat: Text.PlainText
+                                    color: "#888"
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WordWrap
                                 }
 
                                 // A pending Delete or Clear all reverts on its own.
@@ -3779,6 +3801,7 @@ Item {
                                     }
                                     SettingsButton {
                                         visible: unifiedSettings.dictationHistoryCount > 0
+                                                 || unifiedSettings.dictationHistoryRecovery.files > 0
                                         objectName: "dictationHistoryClearAll"
                                         text: unifiedSettings.dictationHistoryConfirm === "*"
                                               ? "Yes, delete everything" : "Clear all"
