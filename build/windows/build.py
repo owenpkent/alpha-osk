@@ -51,6 +51,7 @@ See Also
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shutil
@@ -58,6 +59,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import ModuleType
 
 # ---------------------------------------------------------------------------
 #  Paths
@@ -71,6 +73,8 @@ DIST_DIR = PROJECT_ROOT / "dist" / "alpha-osk"
 # sign_directory, which signs every .exe under DIST_DIR.
 HELPER_EXE_NAME = "alpha-osk-relauncher.exe"
 RELEASE_DIR = PROJECT_ROOT / "release"
+# Must reach <dist>/_internal/licenses/ (the datas list in alpha-osk.spec).
+LICENSE_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "PRIVACY.md")
 SPEC_FILE = SCRIPT_DIR / "alpha-osk.spec"
 
 
@@ -593,7 +597,8 @@ def _generate_nsi_script(version: str, installer_name: str) -> str:
     has_header = (SCRIPT_DIR / "installer-header.bmp").exists()
     has_sidebar = (SCRIPT_DIR / "installer-sidebar.bmp").exists()
 
-    # EULA: clickwrap MIT license. RTF renders with bold headers and
+    # EULA: clickwrap Apache 2.0 license (generated from the root LICENSE
+    # by scripts/gen_license_rtf.py, never edited by hand). RTF renders with bold headers and
     # plays nicely with the recent NSIS high-contrast-mode fix on the
     # license control. ``MUI_LICENSEPAGE_CHECKBOX`` forces the user to
     # tick a box before Next un-greys; that's the modern clickwrap
@@ -1381,6 +1386,50 @@ def verify_helper_stage_runs(dist_dir: Path = DIST_DIR) -> bool:
     return True
 
 
+def verify_license_files(dist_dir: Path = DIST_DIR) -> bool:
+    """Check the built tree carries the licence, notices and privacy policy.
+
+    NSIS installs the dist tree, and an automatic update never shows the
+    licence page, so these files are a user's only copy.
+    """
+    step("Checking the licence files are in the build...")
+    folder = dist_dir / "_internal" / "licenses"
+    missing = [name for name in LICENSE_FILES if not (folder / name).is_file()]
+    if missing:
+        error(
+            f"Missing from {folder}: {', '.join(missing)}.  "
+            "Check the datas list in alpha-osk.spec."
+        )
+        return False
+    success(f"Licence files present in {folder}")
+    return True
+
+
+def verify_license_page(generator: ModuleType | None = None) -> bool:
+    """Check LICENSE.rtf exists and matches its generator, before packaging.
+
+    ``_generate_nsi_script`` skips the licence page when the file is missing,
+    so without this a release could ship an installer that asks nothing.
+    """
+    step("Checking the installer's licence page...")
+    if generator is None:
+        path = PROJECT_ROOT / "scripts" / "gen_license_rtf.py"
+        spec = importlib.util.spec_from_file_location("alpha_osk_gen_license_rtf", path)
+        assert spec is not None and spec.loader is not None
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+    try:
+        stale = generator.main(["--check"])
+    except (OSError, ValueError) as exc:
+        error(f"Could not check LICENSE.rtf: {exc}")
+        return False
+    if stale:
+        error("LICENSE.rtf is missing or stale.  Run: python scripts/gen_license_rtf.py")
+        return False
+    success("LICENSE.rtf matches LICENSE")
+    return True
+
+
 def verify_build(signtool_path: str) -> bool:
     """Verify signatures on the main exe and installer, the installer's
     embedded version, and that the exe's manifest requests UIAccess."""
@@ -1393,6 +1442,8 @@ def verify_build(signtool_path: str) -> bool:
     if not verify_exe_requests_uiaccess():
         all_ok = False
     if not verify_helper_does_not_request_uiaccess():
+        all_ok = False
+    if not verify_license_files():
         all_ok = False
 
     # Verify main exe and the update helper
@@ -1484,6 +1535,11 @@ def main() -> int:
         ok = verify_build(signtool)
         return 0 if ok else 1
 
+    # Before the long build: a missing or stale LICENSE.rtf stops it here.
+    if not args.no_installer and not args.verify_only:
+        if not verify_license_page():
+            return 1
+
     # --- Build ---
     if not args.skip_build:
         if not build_pyinstaller():
@@ -1506,6 +1562,8 @@ def main() -> int:
         return 1
     # And the staged copy of it has to start, or an update has no screen.
     if not verify_helper_stage_runs():
+        return 1
+    if not verify_license_files():
         return 1
 
     # --- Capture dependency lockfile + SBOM ---

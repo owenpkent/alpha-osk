@@ -71,6 +71,8 @@ RELEASE_DIR = PROJECT_ROOT / "release"
 LINUX_DIR = SCRIPT_DIR                               # AppRun + .desktop live here
 ICON_SOURCE = PROJECT_ROOT / "assets" / "logo-1024.png"
 CACHE_DIR = Path.home() / ".cache" / "alpha-osk-build"
+# Must reach <dist>/_internal/licenses/ (the datas list in alpha-osk.spec).
+LICENSE_FILES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "PRIVACY.md")
 # Pinned to a specific tagged release, not the mutable "continuous" tag --
 # "continuous" is rebuilt on every upstream merge, so a compromise of that
 # channel would be silently picked up by every future `--fetch-appimagetool`
@@ -164,6 +166,20 @@ def run_pyinstaller() -> bool:
         fail(f"Expected binary missing: {exe_path}")
         return False
     ok(f"Bundle built at {DIST_DIR}")
+    return True
+
+
+def verify_license_files(dist_dir: Path = DIST_DIR) -> bool:
+    """Check the bundle carries the licence, notices and privacy policy.
+
+    The AppImage, .deb and tarball all copy this tree, so it is checked once.
+    """
+    folder = dist_dir / "_internal" / "licenses"
+    missing = [name for name in LICENSE_FILES if not (folder / name).is_file()]
+    if missing:
+        fail(f"Missing from {folder}: {', '.join(missing)}. Check alpha-osk.spec datas.")
+        return False
+    ok(f"Licence files present in {folder}")
     return True
 
 
@@ -706,6 +722,9 @@ def main() -> int:
             fail(f"--skip-build passed but {DIST_DIR} missing")
             return 1
         warn("Skipping PyInstaller — reusing existing bundle")
+
+    if not verify_license_files():
+        return 1
 
     version = read_version()
 

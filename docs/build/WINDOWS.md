@@ -395,6 +395,7 @@ python build/windows/sign.py dist/alpha-osk/alpha-osk.exe --verify
 - Dashboard templates (`templates/`).
 - Windows UIAccess manifest (embedded in `.exe`).
 - NSIS installer license page (rendered from `build/windows/LICENSE.rtf`).
+- `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and `docs/PRIVACY.md`, in `_internal/licenses/`. `build.py::verify_license_files` fails the build if one is missing.
 
 ### Installer pages and the EULA
 
@@ -411,11 +412,11 @@ The generated NSIS installer ships these pages (interactive install only, silent
 
 If you ever need to rewrite the EULA:
 
-1. Edit `build/windows/LICENSE.rtf` in an RTF-aware editor (WordPad, LibreOffice Writer, the VS Code RTF extension). Avoid pasting Unicode characters that need RTF unicode escapes: `→`, the em dash, smart quotes all need `\uXXXX?` entities or they render as mojibake on the installer's old-style license control. The current copy uses ASCII (`>`, `-`, `"`) for that reason.
-2. Keep the top-level `LICENSE` file at repo root in sync. That plaintext copy is what GitHub's repository UI and pip metadata read. The two files don't have to be byte-identical (the RTF carries the accessibility / privacy / auto-update preamble, the plaintext is the bare MIT body) but the MIT body itself must match.
+1. Do not edit `build/windows/LICENSE.rtf` by hand: it is generated. The licence terms come from the top-level `LICENSE` (the unedited Apache 2.0 text), and the accessibility / privacy / auto-update notices above them are the `NOTICES` in `scripts/gen_license_rtf.py`. Keep those ASCII (`>`, `-`, `"`): `→`, the em dash and smart quotes render as mojibake on the installer's old-style license control, and the generator refuses them.
+2. Run `python scripts/gen_license_rtf.py` (`--check` only compares). `tests/test_license_rtf.py` fails if the RTF is stale, and pins `LICENSE` to the published Apache 2.0 text by hash. The page leaves off the licence's appendix, which is advice to licensors and not a term.
 3. Rebuild + visually confirm the page renders correctly. The "I accept" checkbox should appear at the bottom of the page and Next should grey out until it's ticked.
 
-`build/windows/build.py::_generate_nsi_script` gates the license page on `(SCRIPT_DIR / "LICENSE.rtf").exists()`, so a missing RTF degrades to "no license page" rather than a build error. Production releases must keep the RTF present; CI doesn't currently enforce it.
+`build/windows/build.py::_generate_nsi_script` gates the license page on `(SCRIPT_DIR / "LICENSE.rtf").exists()`, so on its own a missing RTF would mean no license page. `build.py::verify_license_page` therefore stops the build before packaging when the RTF is missing or stale (skipped with `--no-installer`).
 
 ### Build Options
 
@@ -712,7 +713,18 @@ gh release create vX.Y.Z \
   --notes "See https://github.com/owenpkent/alpha-osk/blob/main/CHANGELOG.md"
 ```
 
-> **`--latest=false` is mandatory on every release after 2.0.1** (2.0.1 itself was published as `latest`). `releases/latest` has to keep naming 2.0.1, the last release signed with the 2026 certificate, because builds through 2.0.0 read `latest` alone and can install nothing signed with the renewal. Newer builds find later releases through the release list. Published one without the flag? Run `gh release edit v2.0.1 --repo owenpkent/alpha-osk-releases --latest` straight away. See *When the certificate is renewed* in [AUTO_UPDATE.md](AUTO_UPDATE.md).
+> **The `--latest` flag is never left to the default, and it has exactly two values.**
+>
+> - **2.0.1 only: replace `--latest=false` with `--latest`.** 2.0.1 is the bridge release and has to *become* `latest`: builds through 2.0.0 read `releases/latest` alone, so published with `--latest=false` it would never be offered to them.
+> - **Every release after 2.0.1: `--latest=false`, as written above.** `releases/latest` has to keep naming 2.0.1, the last release signed with the 2026 certificate, because those builds can install nothing signed with the renewal. Builds from 2.0.1 on find later releases through the release list.
+>
+> **After every publish, read the pointer back:**
+>
+> ```bash
+> gh api repos/owenpkent/alpha-osk-releases/releases/latest --jq '.tag_name, .assets[].name'
+> ```
+>
+> It must print `v2.0.1` and `Alpha-OSK-Setup-2.0.1.exe` (with its lockfile and SBOM). Anything else, whichever flag mistake caused it, is put right with `gh release edit v2.0.1 --repo owenpkent/alpha-osk-releases --latest`. See *When the certificate is renewed* in [AUTO_UPDATE.md](AUTO_UPDATE.md).
 
 The lockfile (~5-10 KB) is the human/pip-friendly answer; the SBOM (~100 KB) is the machine-friendly answer that compliance scanners ingest directly. See *Dependency Lockfile & SBOM* below for what each is for.
 
@@ -1023,6 +1035,7 @@ Or check the startup log output:
 
 Items from the CLAUDE.md section of this name that the sections above did not already carry.
 
+- **Publishing: 2.0.1 goes out with `--latest`, every release after it with `--latest=false`**, and the `latest` pointer is read back after each publish (step 7 of the *Release Checklist*).
 - Quick mental model: bump `src/__version__.py` and update `CHANGELOG.md` in a `chore(release)` PR, merged with `scripts/merge_pr.py`; build and sign from the **main checkout after that merge**, in a **non-elevated shell** with the eToken plugged in (`python build/windows/build.py`); test the installer in `release/`, including UIAccess against an elevated shell; `git tag vX.Y.Z && git push origin vX.Y.Z`; `gh release create` with the installer, lockfile and SBOM and `--repo owenpkent/alpha-osk-releases` (mandatory: the updater hard-pins `src/updater.py::GITHUB_API_URL` to that repo); track downloads with `python scripts/downloads.py` (includes auto-updater fetches, so directional, not unique installs).
 - Asset and icon regeneration: `docs/build/BRANDING.md`.
 - **The exe carries a version resource** (`build/windows/version_resource.py`), generated by the spec into the PyInstaller work directory from `src/__version__.py` and never checked in. Without one the shell names things after the bare filename: a taskbar pin made from the *running* button came out as `alpha-osk`, and Explorer suffixed it `(2)` because a pin of that name already existed (a pin is named from `FileDescription`). The publisher string must stay equal to `APP_PUBLISHER` in `build.py`, which `tests/test_windows_version_resource.py` checks; the round-trip test loads the text through PyInstaller's own parser when installed.

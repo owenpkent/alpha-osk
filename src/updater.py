@@ -73,6 +73,7 @@ import binascii
 import contextlib
 import ctypes
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -286,7 +287,16 @@ def _fetch_json(url: str, timeout: float, max_bytes: int) -> object:
             _logger.warning("API response exceeds %d bytes; ignoring it", max_bytes)
             return None
         return json.loads(raw)
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+    # HTTPException: a body cut off mid-read (IncompleteRead) is neither a
+    # URLError nor an OSError, and escaping here would cost the other
+    # request its answer.
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        ValueError,
+        OSError,
+    ) as e:
         _logger.info("Update check failed: %s", e)
         return None
 

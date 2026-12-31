@@ -4,6 +4,9 @@ All notable changes to Alpha-OSK are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Alpha-OSK is now licensed under Apache 2.0.** It was MIT. It is still free for personal and commercial use. The new licence adds an explicit patent grant. Anyone who passes the software on includes a copy of the licence, marks the files they changed, and keeps the applicable notices, including the attributions in `NOTICE` (keeping that file is the easy way; [section 4](https://www.apache.org/licenses/LICENSE-2.0#redistribution) has the exact conditions). Versions up to and including 2.0.1 stay under MIT. The installer's licence page shows the new terms, with the accessibility, privacy and auto-update notices moved above them. The privacy notice there now says what dictation and the optional AI features send, and to whom. Builds now include the licence, notices and privacy policy in `_internal/licenses/`.
+
 ## [2.0.1] (2026-12-30)
 
 **The bridge to our new signing certificate.** The certificate that signs Alpha-OSK expires on 31 December 2026, and this release teaches the keyboard to accept its renewal. Versions up to 2.0.0 cannot install anything signed with the new certificate, so they will always be offered 2.0.1 first, and 2.0.1 takes them the rest of the way. The rest is fixes: updates from a PowerShell 7 window, Linux and Wayland typing, dictation runs that lost speech, and shortcuts and Backspace that left the suggestions out of step.

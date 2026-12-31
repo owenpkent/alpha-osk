@@ -220,4 +220,5 @@ please call that out in the PR description so it gets extra eyes.
 ## License
 
 By contributing, you agree that your contributions will be licensed under
-the same [MIT License](LICENSE) that covers the project.
+the same [Apache License 2.0](LICENSE) that covers the project (section 5 of
+the licence says so itself, so there is no separate agreement to sign).

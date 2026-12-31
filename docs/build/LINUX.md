@@ -186,6 +186,12 @@ build/
     └── alpha-osk.desktop    # Desktop integration for AppImage
 ```
 
+### Licence files
+
+All three package formats carry `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md` and
+`PRIVACY.md` in the bundle's `_internal/licenses/`. `build/linux/build.py` fails if
+one is missing.
+
 ### What the spec excludes
 
 To keep the bundle small, `build/linux/alpha-osk.spec` drops:
