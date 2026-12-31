@@ -23,12 +23,38 @@ installs (see *When the certificate is renewed* in `AUTO_UPDATE.md`), so the scr
 requests under `api.github.com/repos/owenpkent/alpha-osk-releases`, `releases/latest` and
 `releases?per_page=10`, and offers the highest version found in either, as the updater does. It
 vets a release by the rules of `updater.py::check_for_update`: drafts and pre-releases are
-skipped, the tag must be exactly `vMAJOR.MINOR.PATCH`, the release must carry
-`Alpha-OSK-Setup-{version}.exe`, and that file must be served from a GitHub host. If the list
-request fails or does not answer within 8 seconds, the buttons offer `latest`, which is what
-they did before the list was read. The rules live in two places, so a change to what
-`check_for_update` accepts is also a change to that script and to its test
-(`tests/release-lookup.test.js` in that repo, run with `node --test`).
+skipped, the tag must be `MAJOR.MINOR.PATCH` with nothing after it, the release must carry
+`Alpha-OSK-Setup-{version}.exe`, that file's upload must have finished, and it must be served
+from a GitHub host.
+
+Two of those rules need spelling out, because each has sent someone looking in the wrong place:
+
+- **`vX.Y.Z` is how a release is published, not what the two programs insist on.** Both strip
+  any leading `v` or `V`, so `2.0.2` and `V2.0.2` are accepted too. What they refuse is anything
+  after the numbers: `v2.0.2-rc1` is skipped, never read as 2.0.2. Keep publishing `vX.Y.Z`
+  (the release checklist and the installer's own version resource assume it), but do not retag
+  a release over a missing `v` when it fails to appear: that was not the cause.
+- **A listed file is not always a finished one.** A failed upload leaves an asset under the
+  right name with `state: "starter"` and a size of 0; one in progress is `open`. Both programs
+  skip an installer in either state, or an empty one, as if it were missing
+  (`updater.py::_upload_finished`, `isFinishedUpload` in the script), so the next newest release
+  that can be downloaded is offered. They refuse on what the record says and not on a field it
+  leaves out.
+
+**One request failing is not both failing, and the two look different.** If the list request
+fails or does not answer within 8 seconds, the buttons offer `latest`, which is what they did
+before the list was read: a real installer and a real size, for 2.0.1, although a newer release
+exists. If both fail, the buttons keep their static text ("Latest release", no version) and link
+to the releases page. So a card showing 2.0.1 after a later release is a list request that
+failed for that visitor (a rate limit, most often), not a release that was published wrongly.
+
+**The rules live in two programs, so they are pinned by one file.**
+`tests/data/release_selection_cases.json` is a list of API answers and the version each must
+produce. `tests/test_updater.py::TestTheSiteAndTheUpdaterChooseTheSameRelease` runs it against
+`check_for_update`, and the same file, byte for byte, is `tests/release-selection-cases.json` in
+the website repo, where `tests/release-lookup.test.js` runs it against the script
+(`node --test`). A change to what either program accepts starts as a change to that file, copied
+to both repos in the same sitting.
 
 **Its content is derived from this repo, so this repo is the authority.** The copy comes from
 `README.md` and `docs/PRIVACY.md`. When the two disagree the site is stale, and the claims most

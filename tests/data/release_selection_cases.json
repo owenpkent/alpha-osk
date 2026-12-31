@@ -1,0 +1,953 @@
+{
+  "about": [
+    "Which release is offered, as cases shared by the two programs that choose one:",
+    "the application's updater (src/updater.py::check_for_update in owenpkent/alpha-osk)",
+    "and the website's download buttons (scripts/alphaosk.js in owenpkent/alpha-osk-website).",
+    "The same file, byte for byte, lives in both repos: tests/data/release_selection_cases.json",
+    "in the app and tests/release-selection-cases.json in the site. Change one and you change",
+    "the other in the same sitting. 'latest' is the answer of releases/latest and 'list' the",
+    "answer of releases?per_page=10; null means that request failed. 'offered' is the version",
+    "chosen, or null for none. The updater is asked as version 1.0.0, so every version here is",
+    "newer than the one asking."
+  ],
+  "cases": [
+    {
+      "name": "a release that is not marked latest wins when it is the newest",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.0",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.0.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.0/Alpha-OSK-Setup-2.0.0.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "versions compare as numbers, wherever they sit in the list",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.9",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.9.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.9/Alpha-OSK-Setup-2.0.9.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.10",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.10.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.10/Alpha-OSK-Setup-2.0.10.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.10"
+    },
+    {
+      "name": "latest wins when nothing in the list is newer",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.0",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.0.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.0/Alpha-OSK-Setup-2.0.0.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.1"
+    },
+    {
+      "name": "a list that could not be read leaves latest",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": null,
+      "offered": "2.0.1"
+    },
+    {
+      "name": "a latest that could not be read leaves the list",
+      "latest": null,
+      "list": [
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "neither answer offers nothing",
+      "latest": null,
+      "list": null,
+      "offered": null
+    },
+    {
+      "name": "a draft is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": true,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "a pre-release is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": true,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "a tag with a suffix is skipped, not read as its number",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3-rc1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3-rc1/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "a tag of two numbers is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.1.0.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.1/Alpha-OSK-Setup-2.1.0.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.1"
+    },
+    {
+      "name": "a tag with no v is accepted",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "a tag with a capital V is accepted",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "V2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/V2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "a release with no installer yet is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": []
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "an installer under another name is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "alpha-osk-setup-2.0.3.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "another version's installer on the tag is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.1"
+    },
+    {
+      "name": "an upload that failed and left an empty starter file is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "starter",
+              "size": 0,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "an upload still in progress is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "open",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "an empty file is skipped even when it says it was uploaded",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "uploaded",
+              "size": 0,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.3/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "an installer served from anywhere but GitHub is skipped",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "Alpha-OSK-Setup-2.0.1.exe",
+            "state": "uploaded",
+            "size": 95420416,
+            "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+          }
+        ]
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.3",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.3.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com.example.com/Alpha-OSK-Setup-2.0.3.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        },
+        {
+          "tag_name": "v2.0.1",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.1.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.1/Alpha-OSK-Setup-2.0.1.exe"
+            }
+          ]
+        }
+      ],
+      "offered": "2.0.2"
+    },
+    {
+      "name": "nothing offerable in either answer offers nothing",
+      "latest": {
+        "tag_name": "v2.0.1",
+        "draft": false,
+        "prerelease": false,
+        "assets": []
+      },
+      "list": [
+        {
+          "tag_name": "v2.0.2",
+          "draft": false,
+          "prerelease": true,
+          "assets": [
+            {
+              "name": "Alpha-OSK-Setup-2.0.2.exe",
+              "state": "uploaded",
+              "size": 95420416,
+              "browser_download_url": "https://github.com/owenpkent/alpha-osk-releases/releases/download/v2.0.2/Alpha-OSK-Setup-2.0.2.exe"
+            }
+          ]
+        }
+      ],
+      "offered": null
+    }
+  ]
+}

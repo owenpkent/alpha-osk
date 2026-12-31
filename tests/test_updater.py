@@ -463,6 +463,80 @@ class TestTheReleaseListIsReadToo:
 # ---------------------------------------------------------------------------
 
 
+class TestAnUnfinishedUploadIsNotAnUpdate:
+    """A failed upload leaves the installer's name on the release with no
+    bytes behind it (GitHub: state ``starter``, size 0). Taken as the
+    update it would fail its signature check on every launch and hide
+    the older release that does install."""
+
+    @staticmethod
+    def _with_installer(version: str, **fields: object) -> dict:
+        record = _release(version)
+        record["assets"][0].update({"state": "uploaded", "size": 95420416})
+        record["assets"][0].update(fields)
+        return record
+
+    @pytest.mark.parametrize(
+        "unfinished",
+        [
+            {"state": "starter", "size": 0},
+            {"state": "open"},
+            {"size": 0},
+            {"size": -1},
+            {"size": "95420416"},
+            {"size": True},
+        ],
+    )
+    def test_the_next_release_down_is_offered_instead(self, unfinished):
+        records = [self._with_installer("2.0.3", **unfinished), self._with_installer("2.0.2")]
+        found = [updater._vet_release(record, "2.0.1") for record in records]
+        assert found[0] is None
+        assert found[1] is not None and found[1].version == "2.0.2"
+
+    def test_the_same_release_is_offered_once_its_upload_has_finished(self):
+        found = updater._vet_release(self._with_installer("2.0.3"), "2.0.1")
+        assert found is not None and found.version == "2.0.3"
+
+    def test_an_asset_that_does_not_say_is_not_refused_for_it(self):
+        # No state and no size, which is how every earlier fixture here
+        # was written. Absence is not evidence of a failed upload.
+        found = updater._vet_release(_release("2.0.3"), "2.0.1")
+        assert found is not None and found.version == "2.0.3"
+
+
+def _shared_cases() -> list:
+    path = Path(__file__).parent / "data" / "release_selection_cases.json"
+    return json.loads(path.read_text(encoding="utf-8"))["cases"]
+
+
+class TestTheSiteAndTheUpdaterChooseTheSameRelease:
+    """Two programs choose a release by the same rules: this updater and
+    the website's download buttons. ``tests/data/release_selection_cases.json``
+    is those rules as cases, and the same file, byte for byte, runs
+    against the site's script in ``owenpkent/alpha-osk-website``
+    (``tests/release-selection-cases.json``). A case that has to change
+    here has to change there in the same sitting."""
+
+    @pytest.mark.parametrize("case", _shared_cases(), ids=lambda case: case["name"])
+    def test_the_case(self, case, mock_urlopen):
+        def _open(request, timeout=None):
+            answer = case["latest"] if request.full_url == updater.GITHUB_API_URL else case["list"]
+            if answer is None:
+                raise urllib.error.URLError("this request failed")
+            return _stub_response(json.dumps(answer).encode())
+
+        mock_urlopen.side_effect = _open
+        # Asked as 1.0.0, so "newer than the one asking" never decides a case.
+        info = check_for_update(current_version="1.0.0")
+        assert (info.version if info is not None else None) == case["offered"]
+
+    def test_the_file_says_where_its_twin_lives(self):
+        path = Path(__file__).parent / "data" / "release_selection_cases.json"
+        about = " ".join(json.loads(path.read_text(encoding="utf-8"))["about"])
+        assert "tests/release-selection-cases.json" in about
+        assert "owenpkent/alpha-osk-website" in about
+
+
 class TestSignatureVerification:
     """The Authenticode pin is the last line of defence, so pin
     Status==Valid AND the exact thumbprint AND the publisher CN AND

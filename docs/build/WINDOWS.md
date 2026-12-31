@@ -749,21 +749,43 @@ higher version of the two, see `WEBSITE.md`) and writes it into its download but
 publishing step 7 is what updates the site. This step is a check, not a task, and it exists so
 nobody adds a "bump the version on the website" step that has no file to change.
 
-Open [alphaosk.com](https://alphaosk.com) and confirm the download buttons read the new version.
-If they still show the old one, or read "Latest release" with no version at all, the cause is on
-the API side of the fence rather than the site's:
+Open [alphaosk.com](https://alphaosk.com) and check the **Windows card** in the Download
+section: it must read the new version with a size (such as `v2.0.2 · 94.7 MB`), and its link must end in
+`Alpha-OSK-Setup-X.Y.Z.exe` (hover it, or copy the link address; no download is needed). The
+Linux card is not part of this check: a release with no AppImage leaves it on "Build it from
+source", which is correct, and the header's Download button carries its version only in its
+accessible label.
+
+What the card shows instead tells you which half failed:
+
+- **It shows 2.0.1, with a size.** The site got `releases/latest` (parked on 2.0.1, step 7) but
+  not the release list, or the list did not contain an acceptable newer release. Open the
+  browser's network panel, reload, and look at the request for `releases?per_page=10`. A 403 is
+  GitHub's anonymous rate limit (it resets within the hour) and a request that hung is given up
+  on after 8 seconds: in both cases wait and reload, and **leave the `latest` pointer alone**.
+  If the request succeeded, read its response for the new tag and go down the list below.
+- **It reads "Latest release" with no version.** Both requests failed for this visitor. The
+  static link to the releases page is the fallback. Same checks: network panel, wait, reload.
+
+If the list request succeeded and the release is still not offered:
 
 - The release is a **draft** or a pre-release. The site skips both, so publish it.
-- The installer is not attached yet, or not under its exact name. The site, like the updater,
-  skips a release with no `Alpha-OSK-Setup-{version}.exe`, and one whose tag is not `vX.Y.Z`.
+- The installer is not attached yet, not under its exact name, or its upload did not finish.
+  The site, like the updater, skips a release with no finished `Alpha-OSK-Setup-{version}.exe`.
+  A failed upload leaves the name on the release with a size of 0: delete that asset and upload
+  it again (`gh release upload vX.Y.Z <installer> --repo owenpkent/alpha-osk-releases --clobber`).
+- The tag has something after the numbers, such as `v2.0.2-rc1`. That is skipped. A missing or
+  capital `v` is **not** a cause: both spellings are accepted, though releases are published as
+  `vX.Y.Z`.
 - The release is not marked `latest`. That is on purpose after 2.0.1 (step 7) and is **not** a
   cause: the site reads the release list as well.
 - The release went to the **wrong repo**. Step 7's `--repo` flag is the usual culprit, and it is
   the same mistake that leaves end users' updaters looking at nothing.
 - The browser cached the page. The HTML is served `must-revalidate`, so a normal reload is enough.
 
-A failed lookup is deliberately silent and non-fatal: the buttons fall back to the static text in
-the markup and still link to the releases page, so a rate limit never leaves a broken download.
+A failed lookup is deliberately silent and non-fatal. With one request lost the buttons offer what
+the other found, and with both lost they fall back to the static text in the markup and still link
+to the releases page, so a rate limit never leaves a broken download.
 
 ### Tracking downloads
 
