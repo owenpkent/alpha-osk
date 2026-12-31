@@ -44,6 +44,11 @@ a = Analysis(
         (str(PROJECT_ROOT / 'data'), 'data'),
         (str(PROJECT_ROOT / 'templates'), 'templates'),
         (str(PROJECT_ROOT / 'assets' / 'logo-1024.png'), 'assets'),
+        # Licence, notices and privacy policy: shipped in licenses/ with every build.
+        (str(PROJECT_ROOT / 'LICENSE'), 'licenses'),
+        (str(PROJECT_ROOT / 'NOTICE'), 'licenses'),
+        (str(PROJECT_ROOT / 'THIRD_PARTY_NOTICES.md'), 'licenses'),
+        (str(PROJECT_ROOT / 'docs' / 'PRIVACY.md'), 'licenses'),
     ],
     hiddenimports=[
         'PySide6.QtCore',
@@ -91,7 +96,7 @@ a = Analysis(
         'numpy', 'scipy', 'pandas', 'matplotlib',
         'sklearn', 'scikit-learn',
         'PIL', 'cv2', 'openai',
-        # hypothesis is MPL-2.0 while Alpha-OSK is MIT. It is test-only and
+        # hypothesis is MPL-2.0 while Alpha-OSK is Apache-2.0. It is test-only and
         # nothing under src/ imports it, so PyInstaller would not follow it
         # in anyway -- named here so that stays true by declaration rather
         # than by accident, and so no MPL code can reach a shipped bundle.

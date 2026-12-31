@@ -97,7 +97,7 @@ want to ship.** Packs are import-only by design, hardened against
 zip-slip and reserved device names, capped on load. Language data with
 awkward licensing (see the table below: `SKK-JISYO.L` is GPL, CC-CEDICT
 is CC BY-SA) can ride that path instead of the installer, which keeps the
-MIT distribution clean and keeps 20 MB of kana out of the download.
+Apache 2.0 distribution clean and keeps 20 MB of kana out of the download.
 
 ---
 
@@ -217,7 +217,7 @@ U+202F. Recommendation is a setting defaulting to on, with the plain
 space as the fallback, and it belongs next to Intelligent Spacing.
 
 **Data.** Grammalecte / Dicollecte `hunspell-fr` is MPL 2.0, which is
-file-level copyleft with no effect on our MIT code, and is the cleanest
+file-level copyleft with no effect on our Apache 2.0 code, and is the cleanest
 source available. Frequencies from Leipzig Corpora (CC BY) or the
 OpenSubtitles-derived lists (CC BY-SA 4.0). Bigrams and trigrams need a
 corpus pass; the same shape as `data/common_bigrams.txt` today.
@@ -345,7 +345,7 @@ punctuation as in Chinese.
 
 **Data.** Mozc's `dictionary_oss` is the right source: it derives from
 IPAdic under NAIST's permissive BSD-style terms plus a public-domain
-Okinawan dictionary, which makes it redistributable alongside MIT code
+Okinawan dictionary, which makes it redistributable alongside Apache 2.0 code
 with a notice. `SKK-JISYO.L` is the more natural fit for an SKK-style
 engine and is **GPL**, so it must not go in the installer; if it is used
 at all it goes through the pack-import path as something the user
@@ -361,7 +361,7 @@ least trustworthy.
 
 ## Data sources and licensing
 
-| Data | Language | Licence | Bundleable with MIT? |
+| Data | Language | Licence | Bundleable with Apache 2.0? |
 |---|---|---|---|
 | Grammalecte / Dicollecte `hunspell-fr` | French | MPL 2.0 | Yes, file-level copyleft only |
 | Leipzig Corpora frequency lists | French | CC BY | Yes, with attribution |

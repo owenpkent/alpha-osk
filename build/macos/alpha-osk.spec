@@ -56,6 +56,11 @@ a = Analysis(
         (str(PROJECT_ROOT / 'data'), 'data'),
         (str(PROJECT_ROOT / 'templates'), 'templates'),
         (str(PROJECT_ROOT / 'assets' / 'logo-1024.png'), 'assets'),
+        # Licence, notices and privacy policy: shipped in licenses/ with every build.
+        (str(PROJECT_ROOT / 'LICENSE'), 'licenses'),
+        (str(PROJECT_ROOT / 'NOTICE'), 'licenses'),
+        (str(PROJECT_ROOT / 'THIRD_PARTY_NOTICES.md'), 'licenses'),
+        (str(PROJECT_ROOT / 'docs' / 'PRIVACY.md'), 'licenses'),
     ],
     hiddenimports=[
         'PySide6.QtCore',

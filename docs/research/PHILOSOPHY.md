@@ -261,5 +261,5 @@ disagreed with each other before anyone noticed.
   linguistics to AAC.* AAC 23(1).
 - Dasher project documentation: <https://dasher.at>
 
-Alpha-OSK is MIT licensed. Full citations for the prediction stack are in the
+Alpha-OSK is licensed under Apache 2.0. Full citations for the prediction stack are in the
 whitepaper's reference list.
