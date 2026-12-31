@@ -2222,7 +2222,9 @@ class NgramPredictor:
             bigrams = data.get("user_bigrams", data.get("bigrams", {}))
             trigrams = data.get("user_trigrams", data.get("trigrams", {}))
             for label, table in (("bigram", bigrams), ("trigram", trigrams)):
-                if len(table) > self._MAX_BIGRAMS_PREFIXES:
+                # A table of the wrong shape has no length to check; adoption
+                # below drops it and reports the load as partial.
+                if isinstance(table, dict) and len(table) > self._MAX_BIGRAMS_PREFIXES:
                     _logger.warning(
                         "Model file %s has %d %s prefixes (> %d); skipping load.",
                         path,

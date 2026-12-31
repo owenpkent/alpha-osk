@@ -304,6 +304,21 @@ class TestErrorsSurfaceTheSameWay:
         assert toast.property("opened") is True
         assert toast.property("height") >= 32
 
+    @pytest.mark.parametrize("setting", ["dictationApiKeyCleared", "dictationAnthropicKeyCleared"])
+    def test_a_key_that_could_not_be_removed_says_so(self, qml_root, setting: str):
+        root, warnings, bridge = qml_root
+        _configure(root, bridge)
+        window, panel = _dictation_panel(root)
+        _settle_view(window, panel, "dictation")
+        toast = _child(root, "dictationErrorToast")
+        _call(panel, f'settingChanged("{setting}", "")')
+        assert toast.property("opened") is False
+        with patch.object(bridge._dictation_config, "save", return_value=False):
+            _call(panel, f'settingChanged("{setting}", "")')
+        assert toast.property("message") == "Could not remove that key. Try again."
+        assert toast.property("opened") is True
+        assert _real_warnings(warnings) == []
+
 
 class TestTheDraftPopup:
     def test_opens_on_draft_ready_without_taking_an_edit_session(self, qml_root):
@@ -790,6 +805,31 @@ class TestRetainedRecordingsCanBeSeenAndCleared:
         assert line.property("visible") is False
         assert clear.property("visible") is False
         assert _by_name(panel, "dictationHistoryEmpty")[0].property("visible") is True
+        assert _real_warnings(warnings) == []
+
+
+class TestTheClearButtonSaysWhetherItWorked:
+    @pytest.mark.parametrize(
+        "cleared, label", [(True, "Cleared!"), (False, "Not all cleared. Try again.")]
+    )
+    def test_the_label(self, qml_root, tmp_path, cleared: bool, label: str):
+        root, warnings, bridge = qml_root
+        _configure(root, bridge)
+        window, panel = _dictation_panel(root)
+        _settle_view(window, panel, "model")
+        button = _by_name(panel, "clearModelButton")[0]
+        text = _by_name(panel, "clearModelLabel")[0]
+        area = next(c for c in button.childItems() if c.property("hoverEnabled") is not None)
+        with (
+            patch.object(bridge, "_engine_loaded", return_value=True),
+            patch.object(bridge, "_predictor") as predictor,
+        ):
+            predictor.clear_user_data.return_value = [] if cleared else [tmp_path]
+            for _ in range(2):
+                _call(area, "clicked(null)")
+            _wait_ms(50)
+        assert text.property("text") == label
+        assert text.property("implicitWidth") <= button.property("width")
         assert _real_warnings(warnings) == []
 
 

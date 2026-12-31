@@ -5566,7 +5566,8 @@ class KeyboardBridge(QObject):
         self._dictation_config.api_key = ""
         if self._dictation is not None:
             self._dictation.cancel()
-        return self._dictation_config.save()
+        saved = self._dictation_config.save()
+        return self._dictation_config.delete_leftovers() and saved
 
     @Slot(str)
     def setDictationModel(self, model: str) -> None:
@@ -5621,7 +5622,8 @@ class KeyboardBridge(QObject):
             # A request in flight carries the old key and the user has
             # just said to forget it.
             self._dictation.cancel()
-        return self._dictation_config.save()
+        saved = self._dictation_config.save()
+        return self._dictation_config.delete_leftovers() and saved
 
     @Slot(bool)
     def setDictationCleanupEnabled(self, enabled: bool) -> None:
@@ -5942,15 +5944,18 @@ class KeyboardBridge(QObject):
             # exit handler. The OS will reap the apartment regardless.
             pass
 
-    @Slot()
-    def clearUserData(self) -> None:
-        """Clear user-learned vocabulary and overwrite saved models on disk."""
+    @Slot(result=bool)
+    def clearUserData(self) -> bool:
+        """Clear user-learned vocabulary and overwrite saved models on disk.
+
+        True only if the clear ran, the save succeeded and no copy is left.
+        """
         # Refused while loading: a clear against the stand-in would do
         # nothing, and the real engine would then load the very data the
         # user asked to remove.
         if not self._engine_loaded():
-            return
-        self._predictor.clear_user_data()
+            return False
+        left = self._predictor.clear_user_data()
         # The typing context goes with it.  `_sentence_tail` still names the
         # words just cleared as predecessors, so the next word typed would
         # link from them and put a deleted word back on disk as a bigram key.
@@ -5966,8 +5971,14 @@ class KeyboardBridge(QObject):
             self._predictor.save()
         except Exception as exc:  # noqa: BLE001 - the clear already happened
             _logger.error("Clearing user data succeeded but the save failed: %s", exc)
-            return
+            return False
+        if left:
+            _logger.warning(
+                "User data cleared, but copies remain: %s", ", ".join(p.name for p in left)
+            )
+            return False
         _logger.info("User data cleared and model files overwritten")
+        return True
 
     @Slot()
     def reloadDictionary(self) -> None:

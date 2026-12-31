@@ -1826,7 +1826,7 @@ Item {
                                     radius: 5
                                     opacity: unifiedSettings.predictionsReady ? 1.0 : 0.45
 
-                                    property int confirmStep: 0  // 0=idle, 1=first click, 2=confirmed
+                                    property int confirmStep: 0  // 0=idle, 1=first click, 2=cleared, 3=not all cleared
 
                                     color: {
                                         if (confirmStep === 2) return "#2a3a2a"
@@ -1841,11 +1841,13 @@ Item {
                                         anchors.centerIn: parent
                                         text: {
                                             if (!unifiedSettings.predictionsReady) return unifiedSettings.notReadyLabel
+                                            if (clearBtn.confirmStep === 3) return "Not all cleared. Try again."
                                             if (clearBtn.confirmStep === 2) return "Cleared!"
                                             if (clearBtn.confirmStep === 1) return "Are you sure? Click again to confirm"
                                             return "Clear Learned Data"
                                         }
                                         color: {
+                                            if (clearBtn.confirmStep === 3) return "#ffcc66"
                                             if (clearBtn.confirmStep === 2) return "#aaffaa"
                                             if (clearBtn.confirmStep === 1) return "#ff6666"
                                             return "#ffaaaa"
@@ -1871,8 +1873,8 @@ Item {
                                                 clearBtn.confirmStep = 1
                                                 clearResetTimer.restart()
                                             } else if (clearBtn.confirmStep === 1) {
-                                                if (keyboard) keyboard.clearUserData()
-                                                clearBtn.confirmStep = 2
+                                                var cleared = keyboard ? keyboard.clearUserData() : false
+                                                clearBtn.confirmStep = cleared ? 2 : 3
                                                 clearResetTimer.restart()
                                             }
                                         }

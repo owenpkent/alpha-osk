@@ -11,6 +11,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,13 @@ import pytest
 
 from src import atomic_write
 from src.analytics import TypingAnalytics
-from src.atomic_write import atomic_write_text, atomic_write_via, damaged_copies
+from src.atomic_write import (
+    abandoned_temps,
+    atomic_write_text,
+    atomic_write_via,
+    damaged_copies,
+    forget_failed_load,
+)
 from src.dictation.config import DictationConfig
 from src.dictation.history import DictationHistory
 from src.key_actions import KeyActionStore
@@ -750,3 +757,197 @@ def test_a_baseline_that_fails_does_not_stop_the_engine(
 
     monkeypatch.setattr(NgramPredictor, "mark_saved", _boom)
     assert HybridPredictor(model_dir=tmp_path, enable_llm=False).save_learned() is True
+
+
+def _stopped_writer(path: Path, content: str) -> Path:
+    """What a writer killed before its rename leaves behind."""
+    fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    os.write(fd, content.encode("utf-8"))
+    os.close(fd)
+    return Path(name)
+
+
+def _refuse_unlink(monkeypatch: pytest.MonkeyPatch, stuck: Path) -> None:
+    real = Path.unlink
+
+    def _unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+        if self.name == stuck.name:
+            raise PermissionError(13, "in use")
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _unlink)
+
+
+class TestAClearRemovesEveryCopy:
+    def test_the_history_index(self, tmp_path: Path) -> None:
+        DictationHistory(tmp_path).add("dictate", "a", "a", False, 1.0, None)
+        temp = _stopped_writer(tmp_path / "index.json", "a secret transcript")
+        store = DictationHistory(tmp_path)
+        assert store.recovery() == {"files": 1, "recordings": 0, "bytes": 19}
+        assert store.clear() == 0
+        assert not temp.exists()
+        assert store.recovery()["files"] == 0
+
+    def test_the_model(self, tmp_path: Path) -> None:
+        from src.prediction.hybrid_predictor import HybridPredictor
+
+        predictor = HybridPredictor(model_dir=tmp_path, enable_llm=False)
+        temps = [
+            _stopped_writer(tmp_path / name, "zorblax")
+            for name in ("ngram_model.json", "ppm_model.json")
+        ]
+        assert predictor.clear_user_data() == []
+        assert not any(temp.exists() for temp in temps)
+
+    def test_a_lookalike_neighbour_survives(self, tmp_path: Path) -> None:
+        path = tmp_path / "index.json"
+        neighbours = [
+            tmp_path / name
+            for name in (
+                "other.json.abcdefgh.tmp",
+                "index.json.notes.tmp",
+                "index.json.abcdefgh.tmp.bak",
+                "index.json.ABCDEFGH.tmp",
+            )
+        ]
+        for neighbour in neighbours:
+            neighbour.write_text("x", encoding="utf-8")
+        assert forget_failed_load(path) == []
+        assert all(neighbour.exists() for neighbour in neighbours)
+
+    def test_a_write_in_progress_is_not_listed(self, tmp_path: Path) -> None:
+        path = tmp_path / "store.json"
+        with atomic_write_via(path) as tmp:
+            tmp.write_text("new", encoding="utf-8")
+            assert abandoned_temps(path) == []
+            assert forget_failed_load(path) == []
+        assert path.read_text(encoding="utf-8") == "new"
+
+    @pytest.mark.parametrize("target", ["ngram_model.json", "index.json"])
+    def test_a_locked_copy_is_reported_and_goes_on_retry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+    ) -> None:
+        temp = _stopped_writer(tmp_path / target, "zorblax")
+        with monkeypatch.context() as patch:
+            _refuse_unlink(patch, temp)
+            assert forget_failed_load(tmp_path / target) == [temp]
+        assert forget_failed_load(tmp_path / target) == []
+        assert not temp.exists()
+
+    def test_the_history_retry(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        temp = _stopped_writer(tmp_path / "index.json", "zorblax")
+        store = DictationHistory(tmp_path)
+        with monkeypatch.context() as patch:
+            _refuse_unlink(patch, temp)
+            assert store.clear() == 1
+        assert store.clear() == 0
+        assert not temp.exists()
+
+    def test_clearing_an_api_key(self, tmp_path: Path) -> None:
+        from src.dictation.config import DictationConfig
+
+        target = tmp_path / "dictation.json"
+        temp = _stopped_writer(target, "key")
+        assert DictationConfig().delete_leftovers(target) is True
+        assert not temp.exists()
+
+
+class TestASaveSweepsItsOwnLeftovers:
+    def test_a_stopped_save_is_gone_after_the_next_one(self, tmp_path: Path) -> None:
+        path = tmp_path / "store.json"
+        temp = _stopped_writer(path, "a deleted item")
+        neighbour = _stopped_writer(tmp_path / "other.json", "not ours")
+        atomic_write_text(path, "new")
+        assert not temp.exists()
+        assert neighbour.exists()
+        assert path.read_text(encoding="utf-8") == "new"
+
+    def test_the_library_writer_sweeps_too(self, tmp_path: Path) -> None:
+        path = tmp_path / "store.zip"
+        temp = _stopped_writer(path, "old")
+        with atomic_write_via(path) as tmp:
+            tmp.write_bytes(b"new")
+        assert not temp.exists()
+
+    def test_a_failed_save_sweeps_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "store.json"
+        temp = _stopped_writer(path, "the only newer copy")
+
+        def _boom(*_args: object) -> None:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(atomic_write.os, "fsync", _boom)
+            with pytest.raises(OSError):
+                atomic_write_text(path, "new")
+        assert temp.exists()
+
+    def test_a_leftover_that_cannot_be_deleted_does_not_fail_the_save(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "store.json"
+        temp = _stopped_writer(path, "locked")
+        with monkeypatch.context() as patch:
+            _refuse_unlink(patch, temp)
+            atomic_write_text(path, "new")
+        assert path.read_text(encoding="utf-8") == "new"
+        assert forget_failed_load(path) == []
+
+    def test_deleting_one_history_entry_leaves_it_in_no_leftover(self, tmp_path: Path) -> None:
+        store = DictationHistory(tmp_path)
+        entry_id = store.add("dictate", "a secret", "a secret", False, 1.0, None)
+        temp = _stopped_writer(tmp_path / "index.json", "a secret")
+        assert store.delete(entry_id)
+        assert not temp.exists()
+
+
+class TestAStoppedImportIsOwnedToo:
+    def test_a_clear_removes_its_staging_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "ngram_model.json"
+        staged = atomic_write.staging_path(path, "importing")
+        staged.write_text("zorblax", encoding="utf-8")
+        assert atomic_write.owned_copies(path) == [staged]
+        assert forget_failed_load(path) == []
+        assert not staged.exists()
+
+    def test_a_save_leaves_a_staging_file_alone(self, tmp_path: Path) -> None:
+        # An import may be between its write and its rename.
+        path = tmp_path / "snippets.json"
+        staged = atomic_write.staging_path(path, "flattening")
+        staged.write_text("[]", encoding="utf-8")
+        atomic_write_text(path, "new")
+        assert staged.exists()
+
+    def test_the_names_are_the_ones_the_import_always_used(self, tmp_path: Path) -> None:
+        path = tmp_path / "ngram_model.json"
+        assert atomic_write.staging_path(path, "importing").name == "ngram_model.json.importing"
+        with pytest.raises(ValueError):
+            atomic_write.staging_path(path, "tmp")
+
+
+class TestAMalformedContextTableKeepsTheWords:
+    @pytest.mark.parametrize("key", ["user_bigrams", "user_trigrams", "bigrams", "trigrams"])
+    @pytest.mark.parametrize("bad", [None, ["x"], 5])
+    def test_the_words_load_and_the_original_is_kept(
+        self, tmp_path: Path, key: str, bad: object
+    ) -> None:
+        from src.prediction.ngram_predictor import NgramPredictor
+
+        path = tmp_path / "ngram_model.json"
+        original = json.dumps({"user_vocab": {"zorblax": 7}, key: bad})
+        path.write_text(original, encoding="utf-8")
+        model = NgramPredictor(model_path=path)
+        assert model.user_vocab["zorblax"] == 7
+        model.save(path)
+        assert [c.read_text(encoding="utf-8") for c in damaged_copies(path)] == [original]
+        assert NgramPredictor(model_path=path).user_vocab["zorblax"] == 7
+
+    def test_a_healthy_file_makes_no_copy(self, tmp_path: Path) -> None:
+        from src.prediction.ngram_predictor import NgramPredictor
+
+        path = tmp_path / "ngram_model.json"
+        path.write_text('{"user_vocab": {"zorblax": 7}, "user_bigrams": {}}', encoding="utf-8")
+        NgramPredictor(model_path=path).save(path)
+        assert damaged_copies(path) == []

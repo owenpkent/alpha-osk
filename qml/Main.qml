@@ -6383,7 +6383,8 @@ Window {
                     }
                 } else if (setting === "dictationApiKeyCleared") {
                     if (keyboard) {
-                        keyboard.clearDictationApiKey()
+                        if (!keyboard.clearDictationApiKey())
+                            dictationErrorToast.flash(qsTr("Could not remove that key. Try again."))
                         root.refreshDictation(true)
                     }
                 } else if (setting === "dictationAnthropicKey") {
@@ -6397,7 +6398,8 @@ Window {
                     }
                 } else if (setting === "dictationAnthropicKeyCleared") {
                     if (keyboard) {
-                        keyboard.clearDictationAnthropicKey()
+                        if (!keyboard.clearDictationAnthropicKey())
+                            dictationErrorToast.flash(qsTr("Could not remove that key. Try again."))
                         root.refreshDictation(true)
                     }
                 } else if (setting === "dictationCleanupEnabled") {

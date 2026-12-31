@@ -2177,6 +2177,16 @@ class TestEachWordIsLearnedOnce:
         saved = json.loads(model.read_text(encoding="utf-8"))
         assert "zavomelo" not in json.dumps(saved)
 
+    def test_clearing_reports_whether_anything_is_left(self, bridge: KeyboardBridge):
+        assert bridge.clearUserData() is True
+        model = bridge._predictor._model_dir / "ngram_model.json"
+        with patch.object(bridge._predictor, "save", side_effect=OSError("full")):
+            assert bridge.clearUserData() is False
+        left = model.with_name("ngram_model.json.abcdefgh.tmp")
+        with patch.object(bridge._predictor, "clear_user_data", return_value=[left]):
+            assert bridge.clearUserData() is False
+        assert bridge.clearUserData() is True
+
     def test_a_word_typed_three_times_in_a_row_makes_no_self_link(self, bridge: KeyboardBridge):
         _type(bridge, "zavomelo zavomelo zavomelo ")
         ng = self._ngram(bridge)

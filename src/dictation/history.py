@@ -46,6 +46,7 @@ from ..atomic_write import (
     forget_failed_load,
     load_failed,
     load_succeeded,
+    owned_copies,
 )
 from .config import DEFAULT_HISTORY_LIMIT_MB
 
@@ -249,11 +250,12 @@ class DictationHistory:
         """Files kept that no listed entry accounts for, with their sizes.
 
         Damaged index copies, an index that was not read in full and is still
-        in place, recordings no entry owns and recordings abandoned mid-write.
+        in place, recordings no entry owns, and recordings and index writes
+        abandoned part way.
         """
         known = {e["id"] for e in self._load()}
         index = self._index_path()
-        paths = damaged_copies(index)
+        paths = owned_copies(index)
         if self._unread_index and index.exists():
             paths.append(index)
         try:
@@ -280,7 +282,9 @@ class DictationHistory:
         files = self._recovery_files()
         return {
             "files": len(files),
-            "recordings": sum(1 for path, _ in files if path.suffix in (".wav", ".tmp")),
+            "recordings": sum(
+                1 for path, _ in files if path.suffix == ".wav" or _TMP_WAV_RE.match(path.name)
+            ),
             "bytes": sum(size for _, size in files),
         }
 

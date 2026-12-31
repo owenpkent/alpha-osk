@@ -65,7 +65,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, List, Optional, Set
 
-from .atomic_write import atomic_write_via
+from .atomic_write import atomic_write_via, staging_path
 from .prediction.pack_ids import PACK_ID_RE, is_valid_pack_id
 
 _logger = logging.getLogger("DataExport")
@@ -455,7 +455,7 @@ def _flatten_imported_snippet_newlines(snippets_path: Path) -> None:
                 changed = True
         if not changed:
             return
-        tmp = snippets_path.with_suffix(snippets_path.suffix + ".flattening")
+        tmp = staging_path(snippets_path, "flattening")
         try:
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(snippets_path)
@@ -577,7 +577,7 @@ def import_user_data(src: Path, config_dir: Path) -> ExportSummary:
             _validate_archive_entry(entry)
             dest = config_dir / relpath
             dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_suffix(dest.suffix + ".importing")
+            tmp = staging_path(dest, "importing")
             try:
                 with zf.open(entry) as src_f, open(tmp, "wb") as dst_f:
                     total_uncompressed_read = _bounded_copy(
@@ -653,7 +653,7 @@ def import_user_data(src: Path, config_dir: Path) -> ExportSummary:
                 continue
             dest_dir = packs_dir / pack_id
             dest_file = dest_dir / filename
-            tmp = dest_file.with_suffix(dest_file.suffix + ".importing")
+            tmp = staging_path(dest_file, "importing")
             try:
                 # mkdir and the copy are wrapped together: an OSError from
                 # either (a pack id that is fine by the regex but still

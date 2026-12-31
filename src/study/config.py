@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import atomic_write_json, delete_copies
 
 _logger = logging.getLogger("Study.Config")
 
@@ -264,4 +264,5 @@ class StudyStore:
                 path.unlink(missing_ok=True)
             except OSError as e:
                 _logger.warning("could not remove %s: %s", path.name, e)
+        delete_copies(self.state_path)
         self.state = StudyState()
