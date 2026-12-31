@@ -196,7 +196,7 @@ class TokenPredictor:
     def to_dict(self) -> Dict[str, int]:
         return dict(self.tokens)
 
-    def from_dict(self, data: object) -> None:
+    def from_dict(self, data: object) -> bool:
         """Load from the ``tokens`` key of a saved model.
 
         Anything malformed is dropped entry by entry rather than
@@ -205,15 +205,24 @@ class TokenPredictor:
         someone's learned words.  Every entry is re-validated against the
         current shape rule, so tightening that rule retroactively cleans
         the store on the next load.
+
+        Returns False if a malformed entry or the cap cost something; an
+        entry refused only by today's shape rule does not count.
         """
         self.clear()
         if not isinstance(data, dict):
-            return
+            return False
+        complete = True
         kept: Dict[str, int] = {}
         for tok, count in data.items():
             if len(kept) >= self.MAX_TOKENS:
+                complete = False
                 break
             if not isinstance(tok, str) or not isinstance(count, int) or isinstance(count, bool):
+                complete = False
+                continue
+            if count <= 0:
+                complete = False
                 continue
             # Strip before validating, exactly as ``learn`` does.  Doing
             # it the other way round -- validating the stripped form and
@@ -225,9 +234,10 @@ class TokenPredictor:
             # overwritten so a file carrying both forms keeps both
             # sightings instead of whichever iterated last.
             tok = strip_trailing_punctuation(tok)
-            if count <= 0 or not is_learnable_token(tok):
+            if not is_learnable_token(tok):
                 continue
             kept[tok] = kept.get(tok, 0) + count
         self.tokens = kept
         self._domains_dirty = True
         _logger.info("Token store loaded (%d entries)", len(kept))
+        return complete

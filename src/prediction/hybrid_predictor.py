@@ -23,6 +23,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QObject, Signal
 
+from ..atomic_write import forget_failed_load
 from .autocorrect import CommonMisspellings
 from .fuzzy_recognizer import FuzzyRecognizer
 from .language import ENGLISH, LanguageProfile
@@ -255,6 +256,16 @@ class HybridPredictor(QObject):
         if enable_llm:
             # Load LLM in background
             self._load_llm_async()
+
+        # What loaded, plus the base tables, is what an idle session holds:
+        # record it so the first periodic save writes nothing.  Serialised
+        # here, on the loader thread, never on the UI thread.
+        if self._ngram.loaded:
+            try:
+                self._ngram.mark_saved()
+            except Exception:  # noqa: BLE001 - only the idle skip is lost
+                _logger.warning("Could not take the model's save baseline")
+            self._checkpoint()
 
         # Current context for tracking
         self._current_context = ""
@@ -1266,6 +1277,15 @@ class HybridPredictor(QObject):
 
         _logger.info("Models saved")
 
+    def save_learned(self) -> bool:
+        """Save what the user taught, if any of it is new.  Returns whether it wrote.
+
+        The save for a timer: n-gram learning only.  The character model
+        learns from typing too, but it is out of the merge, so serialising
+        its trie on the UI thread buys no suggestion; it is saved on quit.
+        """
+        return self._ngram.save(self._model_dir / "ngram_model.json", only_if_changed=True)
+
     def reload_from_disk(self) -> None:
         """Re-read ngram + ppm models from disk and re-discover packs.
 
@@ -1532,9 +1552,14 @@ class HybridPredictor(QObject):
         """
         return self._fuzzy.get_key_alternatives(key)
 
-    def clear_user_data(self) -> None:
-        """Clear all user-learned data and rebuild base dictionaries."""
+    def clear_user_data(self) -> list[Path]:
+        """Clear all user-learned data and rebuild base dictionaries.
+
+        Returns the copies of the model files that could not be deleted.
+        """
         self._ngram.clear_user_data()
+        left = forget_failed_load(self._model_dir / "ngram_model.json")
+        left += forget_failed_load(self._model_dir / "ppm_model.json")
         # Reload base dictionary and common n-grams
         self._ngram.load_base_dictionary()
         self._ngram.load_common_bigrams()
@@ -1551,6 +1576,7 @@ class HybridPredictor(QObject):
             self._ppm_word = PPMWordPredictor(ppm=self._ppm)
         self._load_training_corpus()
         self._rebuild_fuzzy_dictionary()
+        return left
 
     def reload_dictionary(self) -> bool:
         """Reload the base dictionary."""

@@ -134,7 +134,8 @@ Popup {
         // nothing, so it clears instead: Reset and this branch then agree
         // about what an unprogrammed key looks like on disk.
         var ok = (typeId === "key" && !labelText.trim())
-                 ? (keyboard.clearKeyAction(keyId) || true)
+                 // False also means "nothing to clear", which is fine.
+                 ? (keyboard.clearKeyAction(keyId) || keyboard.getKeyActionSaveProblem() === "")
                  : keyboard.setKeyAction(keyId, payload)
         // The bool is honoured rather than assumed: the store refuses a
         // hotkey with no action key, and flashing "Saved" over a write
@@ -149,8 +150,10 @@ Popup {
     }
 
     function _reset() {
-        keyboard.clearKeyAction(keyId)
-        close()
+        if (keyboard.clearKeyAction(keyId) || keyboard.getKeyActionSaveProblem() === "")
+            close()
+        else if (problemFn)
+            problemFn()
     }
 
     // Sized and centred against the overlay rather than a `root` id:

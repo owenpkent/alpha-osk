@@ -511,6 +511,7 @@ _MUTATES_OUTSIDE_THE_FREEZE = frozenset(
         "import_vocabulary_pack",
         "reload_from_disk",
         "save",
+        "save_learned",
     }
 )
 
@@ -528,6 +529,7 @@ _NO_RECIPE_NEEDS_FIXTURE = frozenset(
         "import_vocabulary_pack",
         "reload_from_disk",
         "save",
+        "save_learned",
     }
 )
 

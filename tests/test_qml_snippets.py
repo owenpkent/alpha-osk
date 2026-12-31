@@ -38,7 +38,11 @@ try:
         QUrl,
     )
     from PySide6.QtGui import QGuiApplication  # noqa: E402
-    from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
+    from PySide6.QtQml import (  # noqa: E402
+        QQmlApplicationEngine,
+        QQmlEngine,
+        QQmlExpression,
+    )
 
     # Imported for the side effect: without QQuickItem somewhere in the
     # module, reading an item's `contentItem` raises "Can't find converter
@@ -53,6 +57,7 @@ except ImportError as exc:  # pragma: no cover - environment-dependent
         allow_module_level=True,
     )
 
+from src import atomic_write
 from src.keyboard_bridge import KeyboardBridge  # noqa: E402
 from src.snippets import MAX_SNIPPETS, SNIPPET_COLORS, SnippetStore  # noqa: E402
 from tests.qml_context import install_context_properties  # noqa: E402
@@ -979,3 +984,79 @@ class TestTheRestoredPositionIsClampedToTheWholeDesktop:
         b = self._bounds(window)
         (x,) = self._js(root.clampedWindowPos(b["left"] - 5000, b["top"], 360, 400), "x")
         assert x == b["left"]
+
+
+class TestARefusedSaveIsNotConfirmed:
+    """The file could not be opened at startup, so nothing may replace it."""
+
+    @pytest.fixture
+    def refused(self, snippets_window):
+        window, bridge, warnings = snippets_window
+        path = bridge._snippets._path
+        atomic_write.load_failed(path, PermissionError("in use"))
+        said: list[str] = []
+        window.problem.connect(said.append)
+        window.saved.connect(lambda: said.append("saved"))
+        yield window, bridge, warnings, said
+        atomic_write.load_succeeded(path)
+
+    def test_the_editor_keeps_the_draft_and_says_why(self, refused):
+        window, _bridge, _warnings, said = refused
+        window.beginEdit(0)
+        field = _find_named(window, "snipValueField")
+        field.setProperty("text", "typed by hand")
+        window.saveEdit()
+        assert window.property("editingIndex") == 0
+        assert field.property("text") == "typed by hand"
+        assert len(said) == 1 and "Restart the keyboard" in said[0]
+
+    def test_a_refused_move_leaves_the_sheet_on_its_snippet(self, refused):
+        window, _bridge, _warnings, said = refused
+        window.openMenu(0)
+        window.moveSnippet(1)
+        assert window.property("menuIndex") == 0
+        assert len(said) == 1
+
+    def test_the_offer_stays_up_and_is_not_answered(self, refused):
+        window, bridge, _warnings, _said = refused
+        root = window.transientParent()
+        bridge._pending_snippet_offer = ("email", "a@example.com")
+        bridge.snippetOffered.emit("email", "Email", "a@example.com")
+        QCoreApplication.processEvents()
+        context = QQmlEngine.contextForObject(root)
+        click = QQmlExpression(context, root, "saveOfferMouse.clicked(null)")
+        click.evaluate()
+        assert not click.hasError(), click.error().toString()
+        QCoreApplication.processEvents()
+        toast = root.findChild(QObject, "snippetOfferToast")
+        problem = root.findChild(QObject, "snippetProblemToast")
+        assert toast.property("visible") is True
+        assert "Restart the keyboard" in problem.property("message")
+        assert bridge._pending_snippet_offer == ("email", "a@example.com")
+        assert "a@example.com" not in bridge._offered_snippet_values
+
+
+class TestAColourSwatchReportsARefusedSave:
+    @staticmethod
+    def _tap(window, name: str) -> None:
+        swatch = _find_named(window, name)
+        area = swatch.childItems()[0]
+        click = QQmlExpression(QQmlEngine.contextForObject(area), area, "clicked(null)")
+        click.evaluate()
+        assert not click.hasError(), click.error().toString()
+
+    def test_refused_says_why_and_the_same_colour_stays_quiet(self, snippets_window):
+        window, bridge, _warnings = snippets_window
+        said: list[str] = []
+        window.problem.connect(said.append)
+        window.openMenu(0)
+        QCoreApplication.processEvents()
+        path = bridge._snippets._path
+        atomic_write.load_failed(path, PermissionError("in use"))
+        try:
+            self._tap(window, "snipSwatch_none")  # already untagged
+            assert said == []
+            self._tap(window, "snipSwatch_red")
+            assert len(said) == 1 and "Restart the keyboard" in said[0]
+        finally:
+            atomic_write.load_succeeded(path)

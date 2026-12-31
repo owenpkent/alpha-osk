@@ -145,6 +145,7 @@ Item {
     property int dictationHistoryLimitMb: 200    // 0 = no limit
     property var dictationHistoryLimits: []      // MB choices, 0 last, see getDictationSettings()
     property double dictationHistoryUsageBytes: 0
+    property var dictationHistoryRecovery: ({ files: 0, recordings: 0, bytes: 0 })
     property bool dictationHistoryEnabled: true
     property bool dictationAutoCopy: true
     property var dictationHistory: []            // newest page first, see getDictationHistoryPage()
@@ -1776,7 +1777,7 @@ Item {
 
                                 SettingsToggle {
                                     Layout.fillWidth: true
-                                    text: "Auto-Save on Exit"
+                                    text: "Auto-Save (while running and on exit)"
                                     checked: unifiedSettings.autoSaveOnExit
                                     onToggled: function(c) { unifiedSettings.settingChanged("autoSaveOnExit", c) }
                                 }
@@ -1825,7 +1826,7 @@ Item {
                                     radius: 5
                                     opacity: unifiedSettings.predictionsReady ? 1.0 : 0.45
 
-                                    property int confirmStep: 0  // 0=idle, 1=first click, 2=confirmed
+                                    property int confirmStep: 0  // 0=idle, 1=first click, 2=cleared, 3=not all cleared
 
                                     color: {
                                         if (confirmStep === 2) return "#2a3a2a"
@@ -1840,11 +1841,13 @@ Item {
                                         anchors.centerIn: parent
                                         text: {
                                             if (!unifiedSettings.predictionsReady) return unifiedSettings.notReadyLabel
+                                            if (clearBtn.confirmStep === 3) return "Not all cleared. Try again."
                                             if (clearBtn.confirmStep === 2) return "Cleared!"
                                             if (clearBtn.confirmStep === 1) return "Are you sure? Click again to confirm"
                                             return "Clear Learned Data"
                                         }
                                         color: {
+                                            if (clearBtn.confirmStep === 3) return "#ffcc66"
                                             if (clearBtn.confirmStep === 2) return "#aaffaa"
                                             if (clearBtn.confirmStep === 1) return "#ff6666"
                                             return "#ffaaaa"
@@ -1870,8 +1873,8 @@ Item {
                                                 clearBtn.confirmStep = 1
                                                 clearResetTimer.restart()
                                             } else if (clearBtn.confirmStep === 1) {
-                                                if (keyboard) keyboard.clearUserData()
-                                                clearBtn.confirmStep = 2
+                                                var cleared = keyboard ? keyboard.clearUserData() : false
+                                                clearBtn.confirmStep = cleared ? 2 : 3
                                                 clearResetTimer.restart()
                                             }
                                         }
@@ -3614,10 +3617,33 @@ Item {
                                     objectName: "dictationHistoryEmpty"
                                     Layout.fillWidth: true
                                     visible: unifiedSettings.dictationHistoryCount === 0
+                                             && unifiedSettings.dictationHistoryRecovery.files === 0
                                     text: "Nothing saved yet."
                                     textFormat: Text.PlainText
                                     color: "#888"
                                     font.pixelSize: 11
+                                }
+
+                                Text {
+                                    objectName: "dictationHistoryRecovery"
+                                    Layout.fillWidth: true
+                                    visible: unifiedSettings.dictationHistoryRecovery.files > 0
+                                    text: {
+                                        var r = unifiedSettings.dictationHistoryRecovery
+                                        var size = r.bytes < 1048576
+                                                   ? "under 1 MB"
+                                                   : Math.round(r.bytes / 1048576) + " MB"
+                                        var what = r.recordings === 0 ? "Some saved history"
+                                                   : r.recordings === 1 ? "1 recording"
+                                                   : r.recordings + " recordings"
+                                        return what + " could not be read (" + size + " kept)."
+                                               + " Kept files count toward the storage used. The size"
+                                               + " limit never removes them; only Clear all does."
+                                    }
+                                    textFormat: Text.PlainText
+                                    color: "#888"
+                                    font.pixelSize: 11
+                                    wrapMode: Text.WordWrap
                                 }
 
                                 // A pending Delete or Clear all reverts on its own.
@@ -3779,6 +3805,7 @@ Item {
                                     }
                                     SettingsButton {
                                         visible: unifiedSettings.dictationHistoryCount > 0
+                                                 || unifiedSettings.dictationHistoryRecovery.files > 0
                                         objectName: "dictationHistoryClearAll"
                                         text: unifiedSettings.dictationHistoryConfirm === "*"
                                               ? "Yes, delete everything" : "Clear all"

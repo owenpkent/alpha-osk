@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from .__version__ import __version__
-from .atomic_write import atomic_write_json
+from .atomic_write import atomic_write_json, delete_copies
 
 _logger = logging.getLogger("Telemetry")
 
@@ -178,6 +178,8 @@ class TelemetryClient:
         self._anon_id = None
         self._last_submit_ts = 0.0
         self._save_state()
+        # A stopped save would otherwise keep the old identifier on disk.
+        delete_copies(self._state_path)
 
     def apply_install_invite(self) -> bool:
         """Consume the Windows installer's one-time research-invite seed.

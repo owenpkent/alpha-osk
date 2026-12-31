@@ -441,7 +441,7 @@ class TestPagesAndRecordedAudioSize:
         monkeypatch.setattr(
             DictationHistory, "_measure_audio", lambda s, i: calls.append(i) or real(s, i)
         )
-        store._prune()
+        store._release(store._prune())
         assert calls == []
         assert store.usage_bytes() <= store.limit_bytes
 

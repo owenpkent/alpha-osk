@@ -40,7 +40,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import (
+    atomic_write_json,
+    damaged_copies,
+    forget_failed_load,
+    load_failed,
+    load_succeeded,
+    owned_copies,
+)
 from .config import DEFAULT_HISTORY_LIMIT_MB
 
 _logger = logging.getLogger(__name__)
@@ -64,6 +71,11 @@ _MAX_AUDIO_BYTES = 1 << 40
 
 _ID_RE = re.compile(r"^[0-9a-f]{16}$")
 _WAV_RE = re.compile(r"^([0-9a-f]{16})\.wav$")
+#: The name `_write_wav` gives a recording before renaming it: its prefix and
+#: suffix around `tempfile`'s eight characters.  One still there was abandoned
+#: by a crash: the write runs to completion on the UI thread, as do the scan
+#: and the clear, so neither can ever see a write in progress.
+_TMP_WAV_RE = re.compile(r"^\.wav-[a-z0-9_]{8}\.tmp$")
 PURPOSES = ("dictate", "write")
 
 # Match `audio.SAMPLE_RATE` / `CHANNELS`; spelled here so this module
@@ -81,6 +93,13 @@ def _root() -> Path:
 
 def _valid_id(value: Any) -> bool:
     return isinstance(value, str) and _ID_RE.match(value) is not None
+
+
+def _cut_by_cap(raw: Any) -> bool:
+    """Whether a stored entry holds more text than loading it keeps."""
+    return isinstance(raw, dict) and any(
+        isinstance(raw.get(k), str) and len(raw[k]) > MAX_TEXT_CHARS for k in ("raw", "result")
+    )
 
 
 def _clean_entry(raw: Any) -> dict[str, Any] | None:
@@ -133,6 +152,8 @@ class DictationHistory:
         #: Encoded length of each entry's JSON by id, so the index size is a
         #: sum rather than a re-encode of every run on each save.
         self._sizes: dict[str, int] = {}
+        #: The index on disk was not read in full and has not been replaced.
+        self._unread_index = False
 
     # --- paths ----------------------------------------------------------
 
@@ -159,35 +180,54 @@ class DictationHistory:
             return self._entries
         entries: list[dict[str, Any]] = []
         rejected = False
+        path = self._index_path()
         try:
-            path = self._index_path()
             if path.exists():
                 if path.stat().st_size > MAX_INDEX_BYTES:
                     _logger.warning("dictation history index exceeds the size cap, ignoring it")
+                    load_failed(path)
                     rejected = True
                 else:
                     with open(path, encoding="utf-8") as fh:
                         data = json.load(fh)
                     items = data.get("entries") if isinstance(data, dict) else None
+                    if not isinstance(items, list):
+                        raise ValueError("the index holds no list of entries")
                     seen: set[str] = set()
-                    for item in items if isinstance(items, list) else []:
+                    for item in items:
                         cleaned = _clean_entry(item)
                         if cleaned is not None and cleaned["id"] not in seen:
                             seen.add(cleaned["id"])
                             entries.append(cleaned)
-        except (OSError, ValueError, RecursionError):
+                    # One entry lost is an incomplete read: its recording
+                    # would look unowned, and the next save would drop it.
+                    if (
+                        len(entries) < len(items)
+                        or len(entries) > MAX_ENTRIES
+                        or any(_cut_by_cap(item) for item in items)
+                    ):
+                        _logger.warning("dictation history index was only partly usable")
+                        load_failed(path)
+                        rejected = True
+                    else:
+                        load_succeeded(path)
+        except (OSError, ValueError, RecursionError) as exc:
             _logger.warning("dictation history index could not be read", exc_info=True)
+            load_failed(path, exc)
             entries = []
             rejected = True
+        self._unread_index = rejected
         self._entries = entries[:MAX_ENTRIES]
         for entry in self._entries:
             if "audio_bytes" not in entry:
                 entry["audio_bytes"] = self._measure_audio(entry["id"])
-        if not rejected:
+        if not rejected and not damaged_copies(path):
             # An index that could not be read says nothing about which
             # recordings are owned, so sweeping "orphans" against an empty
-            # list would delete every one of them.  They are kept until an
-            # index that loads cleanly says otherwise.
+            # list would delete every one of them.  That stays true on later
+            # launches: the index that replaced it loads cleanly but lists
+            # only newer runs, so the sweep waits until the damaged copy is
+            # gone (clearing History deletes it).
             self._remove_orphans()
         return self._entries
 
@@ -205,6 +245,48 @@ class DictationHistory:
                     self._unlink(child)
         except OSError:
             _logger.warning("dictation history could not be scanned", exc_info=True)
+
+    def _recovery_files(self) -> list[tuple[Path, int]]:
+        """Files kept that no listed entry accounts for, with their sizes.
+
+        Damaged index copies, an index that was not read in full and is still
+        in place, recordings no entry owns, and recordings and index writes
+        abandoned part way.
+        """
+        known = {e["id"] for e in self._load()}
+        index = self._index_path()
+        paths = owned_copies(index)
+        if self._unread_index and index.exists():
+            paths.append(index)
+        try:
+            with os.scandir(self._dir()) as children:
+                for child in children:
+                    match = _WAV_RE.match(child.name)
+                    unowned = match is not None and match.group(1) not in known
+                    if (unowned or _TMP_WAV_RE.match(child.name)) and child.is_file():
+                        paths.append(Path(child.path))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            _logger.warning("dictation history could not be scanned", exc_info=True)
+        found = []
+        for path in paths:
+            try:
+                found.append((path, path.stat().st_size))
+            except OSError:
+                found.append((path, 0))
+        return found
+
+    def recovery(self) -> dict[str, int]:
+        """What is retained beyond the entries: counts and bytes, never paths."""
+        files = self._recovery_files()
+        return {
+            "files": len(files),
+            "recordings": sum(
+                1 for path, _ in files if path.suffix == ".wav" or _TMP_WAV_RE.match(path.name)
+            ),
+            "bytes": sum(size for _, size in files),
+        }
 
     def _measure_audio(self, entry_id: str) -> int:
         try:
@@ -254,6 +336,7 @@ class DictationHistory:
         except OSError:
             _logger.warning("dictation history index could not be saved", exc_info=True)
             return False
+        self._unread_index = False
         return True
 
     def _write_wav(self, entry_id: str, pcm: bytes) -> bool:
@@ -279,9 +362,9 @@ class DictationHistory:
         return sum(e.get("audio_bytes", 0) for e in self._load())
 
     def usage_bytes(self) -> int:
-        """Bytes the history occupies: every recording plus the index."""
+        """Bytes the history occupies: recordings, index and recovery files."""
         self._load()
-        return self._audio_bytes() + self._encoded_bytes()
+        return self._audio_bytes() + self._encoded_bytes() + self.recovery()["bytes"]
 
     def set_limit_bytes(self, limit_bytes: int) -> None:
         """Change the budget and prune to it now, so a lower limit frees space."""
@@ -433,12 +516,19 @@ class DictationHistory:
                 return True
         return False
 
-    def clear(self) -> None:
+    def clear(self) -> int:
+        """Delete everything.  Returns how many files could not be deleted."""
         entries = self._load()
         removed = list(entries)
         entries.clear()
+        forget_failed_load(self._index_path())
         if not self._save():
             entries.extend(removed)
-            return
+            # The index and every recording it lists are still there.
+            return 1 + len(removed) + len(self._recovery_files())
         self._release(removed)
         self._remove_orphans()
+        for path, _ in self._recovery_files():
+            if _TMP_WAV_RE.match(path.name):
+                self._unlink(path)
+        return len(self._recovery_files())

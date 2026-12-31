@@ -20,7 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from ..atomic_write import atomic_write_json, atomic_write_text
+from ..atomic_write import (
+    atomic_write_json,
+    atomic_write_text,
+    load_failed,
+    load_succeeded,
+)
 
 _logger = logging.getLogger("PPMPredictor")
 
@@ -402,6 +407,7 @@ class PPMPredictor:
                     path,
                     file_size,
                 )
+                load_failed(path)
                 return
 
             with open(path) as f:
@@ -428,8 +434,10 @@ class PPMPredictor:
             self.total_chars = total_chars
             self.root = root
 
+            load_succeeded(path)
             _logger.info("PPM model loaded from %s (%d chars)", path, self.total_chars)
         except Exception as e:
+            load_failed(path, e)
             _logger.error("Failed to load PPM model: %s", e)
 
     def load_training_text(self, path: Path) -> bool:

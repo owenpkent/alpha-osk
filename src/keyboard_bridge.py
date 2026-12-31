@@ -465,6 +465,11 @@ _GAME_KEY_HOLD_SECONDS = 0.05
 # to the 200 ms password poll.
 _CLICK_POLL_MS = 50
 
+# How often new learning is written to disk while the keyboard runs. A save
+# holds the UI thread for tens of milliseconds and is skipped when nothing
+# was learned, so this bounds what a crash can cost without being felt.
+_AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000
+
 # How long an outside click is given to prove it moved the caret.
 #
 # The click poll sees the press up to _CLICK_POLL_MS after it happened,
@@ -1157,6 +1162,13 @@ class KeyboardBridge(QObject):
         self._click_timer.setInterval(_CLICK_POLL_MS)
         self._click_timer.timeout.connect(self._check_external_click)
         self._click_timer.start()
+
+        # The model used to be saved only on quit, so a crash or a power cut
+        # lost everything learned since launch.
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(_AUTOSAVE_INTERVAL_MS)
+        self._autosave_timer.timeout.connect(self._autosave_learned)
+        self._autosave_timer.start()
 
         # Auto-update — last fetched UpdateInfo, used by installUpdate()
         # so the QML side doesn't have to round-trip the URL/asset name
@@ -3635,12 +3647,12 @@ class KeyboardBridge(QObject):
         user walks away believing their email is stored.  QML now flashes
         the confirmation only on True.
         """
+        self._snippets.save_problem = ""
         offer = self._pending_snippet_offer
         self._pending_snippet_offer = None
         if offer is None:
             return False
         kind, value = offer
-        self._remember_offered(value)
         label = label_for_kind(kind)
         existing = self._snippets.get_all()
 
@@ -3650,7 +3662,10 @@ class KeyboardBridge(QObject):
             if snippet.get("value", "").strip():
                 break  # slot taken — fall through to the numbered append
             if not self._snippets.set(index, snippet.get("label") or label, value):
+                # Refused by the disk: the offer stays up, unanswered.
+                self._pending_snippet_offer = offer
                 return False
+            self._remember_offered(value)
             self.snippetsChanged.emit(self._snippets.get_all())
             _logger.info("Snippet offer accepted into existing slot (kind=%s)", kind)
             return True
@@ -3662,8 +3677,13 @@ class KeyboardBridge(QObject):
             1 for s in existing if s.get("label", "").strip().lower().startswith(label.lower())
         )
         if not self._snippets.add(f"{label} {taken + 1}" if taken else label, value):
-            _logger.info("Snippet offer could not be saved: snippet list is full")
+            if self._snippets.save_problem:
+                self._pending_snippet_offer = offer
+            else:
+                self._remember_offered(value)
+                _logger.info("Snippet offer could not be saved: snippet list is full")
             return False
+        self._remember_offered(value)
         self.snippetsChanged.emit(self._snippets.get_all())
         _logger.info("Snippet offer accepted into new slot (kind=%s)", kind)
         return True
@@ -3790,11 +3810,18 @@ class KeyboardBridge(QObject):
         clipboard.setText(text)
         return True
 
-    @Slot(int, str)
-    def setSnippetColor(self, index: int, color: str) -> None:
+    @Slot(result=str)
+    def getSnippetSaveProblem(self) -> str:
+        """Why the last snippet change was not saved, or "" if that is not why."""
+        return self._snippets.save_problem
+
+    @Slot(int, str, result=bool)
+    def setSnippetColor(self, index: int, color: str) -> bool:
         """Tag the snippet at *index* with a colour (empty name clears it)."""
-        if self._snippets.set_color(index, color):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.set_color(index, color):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
     @Slot(result="QStringList")
     def getSnippetColors(self) -> List[str]:
@@ -3818,23 +3845,29 @@ class KeyboardBridge(QObject):
         """
         return MAX_SNIPPETS
 
-    @Slot()
-    def addSnippet(self) -> None:
+    @Slot(result=bool)
+    def addSnippet(self) -> bool:
         """Append a new blank snippet (for the user to fill in) and notify QML."""
-        if self._snippets.add("New", ""):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.add("New", ""):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
-    @Slot(int)
-    def deleteSnippet(self, index: int) -> None:
+    @Slot(int, result=bool)
+    def deleteSnippet(self, index: int) -> bool:
         """Remove the snippet at *index* and notify QML."""
-        if self._snippets.delete(index):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.delete(index):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
-    @Slot(int, int)
-    def moveSnippet(self, index: int, direction: int) -> None:
+    @Slot(int, int, result=bool)
+    def moveSnippet(self, index: int, direction: int) -> bool:
         """Move the snippet at *index* up (-1) or down (+1) one position."""
-        if self._snippets.move(index, direction):
-            self.snippetsChanged.emit(self._snippets.get_all())
+        if not self._snippets.move(index, direction):
+            return False
+        self.snippetsChanged.emit(self._snippets.get_all())
+        return True
 
     # --- Programmable function keys ------------------------------------
     #
@@ -3987,6 +4020,11 @@ class KeyboardBridge(QObject):
         # both are real failures the user has to be told about.
         cleaned = clean_action(dict(payload))
         return cleaned is not None and self._key_actions.get(key_name) == cleaned
+
+    @Slot(result=str)
+    def getKeyActionSaveProblem(self) -> str:
+        """Why the last key action change was not saved, or ""."""
+        return self._key_actions.save_problem
 
     @Slot(str, result=bool)
     def clearKeyAction(self, key_name: str) -> bool:
@@ -4639,6 +4677,19 @@ class KeyboardBridge(QObject):
         except Exception as exc:  # noqa: BLE001 - never break the quit path
             _logger.error("Saving the prediction model failed: %s", exc)
 
+    @Slot()
+    def _autosave_learned(self) -> None:
+        """Save new learning while running, under the same setting as on exit."""
+        if not self._auto_save_on_exit or not self._engine_loaded():
+            return
+        try:
+            written = self._predictor.save_learned()
+        except Exception as exc:  # noqa: BLE001 - a timer slot; the next tick retries
+            _logger.error("Auto-saving the prediction model failed: %s", exc)
+            return
+        if written:
+            self._save_analytics_best_effort("auto-save")
+
     # ------------------------------------------------------------------
     #  Diagnostic log (the file users attach to a bug report)
     # ------------------------------------------------------------------
@@ -4813,7 +4864,7 @@ class KeyboardBridge(QObject):
         try:
             self._analytics.save()
         except Exception as exc:  # pragma: no cover (analytics is best-effort)
-            _logger.warning("Analytics save before %s failed: %s", what, exc)
+            _logger.warning("Analytics save for %s failed: %s", what, exc)
 
     @Slot(str, result="QVariant")
     def inspectUserExport(self, src_path: str) -> dict:
@@ -5515,7 +5566,8 @@ class KeyboardBridge(QObject):
         self._dictation_config.api_key = ""
         if self._dictation is not None:
             self._dictation.cancel()
-        return self._dictation_config.save()
+        saved = self._dictation_config.save()
+        return self._dictation_config.delete_leftovers() and saved
 
     @Slot(str)
     def setDictationModel(self, model: str) -> None:
@@ -5570,7 +5622,8 @@ class KeyboardBridge(QObject):
             # A request in flight carries the old key and the user has
             # just said to forget it.
             self._dictation.cancel()
-        return self._dictation_config.save()
+        saved = self._dictation_config.save()
+        return self._dictation_config.delete_leftovers() and saved
 
     @Slot(bool)
     def setDictationCleanupEnabled(self, enabled: bool) -> None:
@@ -5637,6 +5690,11 @@ class KeyboardBridge(QObject):
         """Bytes the history uses on disk (recordings plus index), never a path."""
         return float(self._history_store().usage_bytes())
 
+    @Slot(result="QVariantMap")
+    def getDictationHistoryRecovery(self) -> Dict[str, float]:
+        """Retained files no listed entry accounts for: counts and bytes."""
+        return {k: float(v) for k, v in self._history_store().recovery().items()}
+
     @Slot(bool)
     def setDictationHistoryEnabled(self, enabled: bool) -> None:
         self._dictation_config.history_enabled = bool(enabled)
@@ -5686,11 +5744,13 @@ class KeyboardBridge(QObject):
             self.dictationHistoryChanged.emit()
         return ok
 
-    @Slot()
-    def clearDictationHistory(self) -> None:
+    @Slot(result=int)
+    def clearDictationHistory(self) -> int:
+        """Delete the history.  Returns how many files could not be deleted."""
         self.stopDictationPlayback()
-        self._history_store().clear()
+        left = self._history_store().clear()
         self.dictationHistoryChanged.emit()
+        return left
 
     @Slot(result=bool)
     def openDictationHistoryFolder(self) -> bool:
@@ -5811,6 +5871,7 @@ class KeyboardBridge(QObject):
             getattr(self, "_password_timer", None),
             getattr(self, "_foreground_timer", None),
             getattr(self, "_click_timer", None),
+            getattr(self, "_autosave_timer", None),
             getattr(self, "_undelivered_timer", None),
         ):
             if timer is not None:
@@ -5883,15 +5944,18 @@ class KeyboardBridge(QObject):
             # exit handler. The OS will reap the apartment regardless.
             pass
 
-    @Slot()
-    def clearUserData(self) -> None:
-        """Clear user-learned vocabulary and overwrite saved models on disk."""
+    @Slot(result=bool)
+    def clearUserData(self) -> bool:
+        """Clear user-learned vocabulary and overwrite saved models on disk.
+
+        True only if the clear ran, the save succeeded and no copy is left.
+        """
         # Refused while loading: a clear against the stand-in would do
         # nothing, and the real engine would then load the very data the
         # user asked to remove.
         if not self._engine_loaded():
-            return
-        self._predictor.clear_user_data()
+            return False
+        left = self._predictor.clear_user_data()
         # The typing context goes with it.  `_sentence_tail` still names the
         # words just cleared as predecessors, so the next word typed would
         # link from them and put a deleted word back on disk as a bigram key.
@@ -5907,8 +5971,14 @@ class KeyboardBridge(QObject):
             self._predictor.save()
         except Exception as exc:  # noqa: BLE001 - the clear already happened
             _logger.error("Clearing user data succeeded but the save failed: %s", exc)
-            return
+            return False
+        if left:
+            _logger.warning(
+                "User data cleared, but copies remain: %s", ", ".join(p.name for p in left)
+            )
+            return False
         _logger.info("User data cleared and model files overwritten")
+        return True
 
     @Slot()
     def reloadDictionary(self) -> None:
@@ -5944,7 +6014,7 @@ class KeyboardBridge(QObject):
 
     @Slot(bool)
     def setAutoSaveOnExit(self, enabled: bool) -> None:
-        """Toggle auto-save of prediction model when app closes."""
+        """Toggle auto-save of prediction model, on exit and every few minutes."""
         self._auto_save_on_exit = enabled
         _logger.info("Auto-save on exit: %s", enabled)
 

@@ -8,6 +8,7 @@ This is the "instant" layer of the hybrid approach.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import heapq
 import itertools
 import json
@@ -32,7 +33,7 @@ from typing import (
     overload,
 )
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import atomic_write_text, load_failed, load_succeeded
 from .language import ENGLISH, LanguageProfile
 from .pointer_model import PointerModel
 from .token_predictor import TokenPredictor
@@ -159,6 +160,10 @@ class NgramPredictor:
                 the constants this class used to carry inline.
         """
         self.profile = profile
+        # Digest of the last text written, for save(only_if_changed=True).
+        self._saved_digest: Optional[bytes] = None
+        # Whether a saved model has been read in full.
+        self.loaded = False
         # Unigram: word -> frequency (MERGED VIEW — base + user).  Kept
         # for backwards compatibility; predict() uses the split tables
         # below.  External callers (hybrid_predictor._is_valid_word) rely
@@ -2014,8 +2019,30 @@ class NgramPredictor:
             return True
         return False
 
-    def save(self, path: Path) -> None:
-        """Save model to JSON file."""
+    def save(self, path: Path, *, only_if_changed: bool = False) -> bool:
+        """Save model to JSON file.  Returns whether it was written.
+
+        *only_if_changed* skips the write when nothing was learned since
+        the last save, so a periodic save costs an idle disk nothing.
+        """
+        text = self._serialize()
+        digest = self._digest(text)
+        if only_if_changed and digest == self._saved_digest:
+            return False
+        atomic_write_text(path, text)
+        self._saved_digest = digest
+        _logger.info("Model saved to %s", path)
+        return True
+
+    def mark_saved(self) -> None:
+        """Treat the current state as saved, so only later learning is written."""
+        self._saved_digest = self._digest(self._serialize())
+
+    @staticmethod
+    def _digest(text: str) -> bytes:
+        return hashlib.blake2b(text.encode("ascii")).digest()
+
+    def _serialize(self) -> str:
         data = {
             "unigrams": dict(self.unigrams),
             # Only the user's half of the context tables is written.  The
@@ -2041,8 +2068,8 @@ class NgramPredictor:
             "candidate_counts": dict(self._candidate_counts),
             "candidate_last_seen": dict(self._candidate_last_seen),
         }
-        atomic_write_json(path, data)
-        _logger.info("Model saved to %s", path)
+        # A NaN is refused here for the reason atomic_write_json refuses it.
+        return json.dumps(data, allow_nan=False)
 
     # Defensive bounds on saved-model shape.  A legitimate model grown
     # through normal typing stays well under these limits; values beyond
@@ -2063,8 +2090,10 @@ class NgramPredictor:
 
     def _adopt_user_context(
         self, raw: object
-    ) -> Tuple[Dict[str, Dict[str, float]], Dict[str, Dict[str, int]]]:
+    ) -> Tuple[Dict[str, Dict[str, float]], Dict[str, Dict[str, int]], bool]:
         """Build (user, merged) context tables from a persisted mapping.
+
+        The third value says whether anything malformed was skipped.
 
         Accepts both the current ``user_*`` form and a legacy merged
         table, which is adopted wholesale as user history: its counts
@@ -2078,24 +2107,31 @@ class NgramPredictor:
         user: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
         merged: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
         if not isinstance(raw, dict):
-            return user, merged
+            return user, merged, True
+        lost = False
         for prefix, row in raw.items():
             if not isinstance(prefix, str) or not isinstance(row, dict):
+                lost = True
                 continue
             for word, value in row.items():
                 if not isinstance(word, str) or isinstance(value, bool):
+                    lost = True
                     continue
                 try:
                     count = float(value)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
+                    lost = True
                     continue
-                if not math.isfinite(count) or count <= 0.0:
+                if not math.isfinite(count) or count < 0.0:
+                    lost = True
+                    continue
+                if count == 0.0:  # a count decayed away, as we write it
                     continue
                 user[prefix][word] = count
                 rounded = self._ri(count)
                 if rounded > 0:
                     merged[prefix][word] = rounded
-        return user, merged
+        return user, merged, lost
 
     @staticmethod
     def _clean_counts(raw: object, table_name: str) -> Dict[str, int]:
@@ -2136,6 +2172,20 @@ class NgramPredictor:
             _logger.warning("Model file dropped %d invalid count(s) from %s.", dropped, table_name)
         return cleaned
 
+    # An antivirus scan or a backup tool can hold the file for a moment.
+    # Load runs on the engine's build thread, so waiting costs no typing.
+    _READ_ATTEMPTS = 5
+    _READ_RETRY_S = 0.2
+
+    @classmethod
+    def _read_model_file(cls, path: Path) -> bytes:
+        for _ in range(cls._READ_ATTEMPTS - 1):
+            try:
+                return path.read_bytes()
+            except PermissionError:
+                time.sleep(cls._READ_RETRY_S)
+        return path.read_bytes()
+
     def load(self, path: Path) -> None:
         """Load model from JSON file."""
         try:
@@ -2147,14 +2197,18 @@ class NgramPredictor:
                     file_size,
                     self._MAX_MODEL_FILE_BYTES,
                 )
+                load_failed(path)
                 return
 
-            with open(path) as f:
-                data = json.load(f)
+            data = json.loads(self._read_model_file(path))
+            # Set wherever something the user's file held is thrown away
+            # because it is unusable. Deliberate clean-up does not set it.
+            lost = False
 
             unigrams_raw = data.get("unigrams", {})
             if not isinstance(unigrams_raw, dict):
                 unigrams_raw = {}
+                lost = True
             if len(unigrams_raw) > self._MAX_UNIGRAMS:
                 _logger.warning(
                     "Model file %s has %d unigrams (> %d); skipping load.",
@@ -2162,12 +2216,15 @@ class NgramPredictor:
                     len(unigrams_raw),
                     self._MAX_UNIGRAMS,
                 )
+                load_failed(path)
                 return
             legacy_context = "user_bigrams" not in data and "bigrams" in data
             bigrams = data.get("user_bigrams", data.get("bigrams", {}))
             trigrams = data.get("user_trigrams", data.get("trigrams", {}))
             for label, table in (("bigram", bigrams), ("trigram", trigrams)):
-                if len(table) > self._MAX_BIGRAMS_PREFIXES:
+                # A table of the wrong shape has no length to check; adoption
+                # below drops it and reports the load as partial.
+                if isinstance(table, dict) and len(table) > self._MAX_BIGRAMS_PREFIXES:
                     _logger.warning(
                         "Model file %s has %d %s prefixes (> %d); skipping load.",
                         path,
@@ -2175,6 +2232,7 @@ class NgramPredictor:
                         label,
                         self._MAX_BIGRAMS_PREFIXES,
                     )
+                    load_failed(path)
                     return
             caps = data.get("capitalization", {})
             # The merge below now happens early enough that a malformed
@@ -2183,6 +2241,7 @@ class NgramPredictor:
             # loader does: a bad value costs its own key, not the file.
             if not isinstance(caps, dict):
                 caps = {}
+                lost = True
             if len(caps) > self._MAX_CAPITALIZATIONS:
                 _logger.warning(
                     "Model file %s has %d capitalizations (> %d); skipping load.",
@@ -2190,16 +2249,19 @@ class NgramPredictor:
                     len(caps),
                     self._MAX_CAPITALIZATIONS,
                 )
+                load_failed(path)
                 return
             # Each entry is a word and the form it is shown in, both
             # strings. A plausible key (``i``) survives the fragment strip
             # below whatever its value is, so a NaN there used to reach
             # save(), which refuses non-finite floats.
-            caps = {
+            usable = {
                 k: v
                 for k, v in caps.items()
                 if isinstance(k, str) and k and isinstance(v, str) and v
             }
+            lost = lost or len(usable) < len(caps)
+            caps = usable
 
             # Merge saved capitalization with built-in proper nouns
             # (user overrides win).  This has to happen *before* the
@@ -2219,6 +2281,11 @@ class NgramPredictor:
             # closed costs an upgrading user a re-teach; failing open
             # reinstates the proper-noun tier wholesale.
             taught = data.get("taught_capitalization", [])
+            lost = lost or (
+                not isinstance(taught, list)
+                or len(taught) > self._MAX_CAPITALIZATIONS
+                or not all(isinstance(w, str) and w for w in taught)
+            )
             if isinstance(taught, list):
                 self.taught_capitalization.update(
                     w.lower()
@@ -2240,9 +2307,21 @@ class NgramPredictor:
             # non-numeric value never reaches _is_plausible_word's
             # caller with the expectation that it is one.
             unigrams = self._clean_counts(unigrams_raw, "unigrams")
+            lost = lost or len(unigrams) < len(unigrams_raw)
             unigrams = {w: c for w, c in unigrams.items() if self._is_plausible_word(w)}
-            user_vocab_raw = data.get("user_vocab", {})
-            user_vocab_clean = self._clean_counts(user_vocab_raw, "user_vocab")
+            # The count tables, cleaned one bad entry at a time.
+            counts: Dict[str, Dict[str, int]] = {}
+            for name in (
+                "user_vocab",
+                "dispreference",
+                "preferred",
+                "blacklist_type_count",
+                "candidate_counts",
+            ):
+                raw = data.get(name, {})
+                counts[name] = self._clean_counts(raw, name)
+                lost = lost or not isinstance(raw, dict) or len(counts[name]) < len(raw)
+            user_vocab_clean = counts["user_vocab"]
             user_vocab_clean = {
                 w: c for w, c in user_vocab_clean.items() if self._is_plausible_word(w)
             }
@@ -2258,8 +2337,9 @@ class NgramPredictor:
                 }
 
             self.unigrams = defaultdict(int, unigrams)
-            self._user_bigrams, self.bigrams = self._adopt_user_context(bigrams)
-            self._user_trigrams, self.trigrams = self._adopt_user_context(trigrams)
+            self._user_bigrams, self.bigrams, bigrams_lost = self._adopt_user_context(bigrams)
+            self._user_trigrams, self.trigrams, trigrams_lost = self._adopt_user_context(trigrams)
+            lost = lost or bigrams_lost or trigrams_lost
             if legacy_context:
                 _logger.info(
                     "Adopted a pre-split context table (%d bigram, %d trigram prefixes) "
@@ -2295,43 +2375,55 @@ class NgramPredictor:
                 # would make every following prediction look like it is
                 # scoring against an empty vocabulary.
                 self.total_words = sum(unigrams.values())
+                lost = True  # an absent total is 0 above, so this one was bad
             raw_blacklist = data.get("blacklist", [])
-            self.blacklist = (
-                {w for w in raw_blacklist if isinstance(w, str)}
-                if isinstance(raw_blacklist, list)
-                else set()
-            )
-            self.dispreference = defaultdict(
-                int, self._clean_counts(data.get("dispreference", {}), "dispreference")
-            )
-            self.preferred = defaultdict(
-                int, self._clean_counts(data.get("preferred", {}), "preferred")
-            )
-            self._blacklist_type_count = defaultdict(
-                int,
-                self._clean_counts(data.get("blacklist_type_count", {}), "blacklist_type_count"),
-            )
-            self._candidate_counts = defaultdict(
-                int, self._clean_counts(data.get("candidate_counts", {}), "candidate_counts")
-            )
-            # Coerce loaded timestamps to float; older saves don't have
-            # this key, in which case the sweep backfills the field on
-            # first run rather than instantly expiring legacy entries.
-            raw_last_seen = data.get("candidate_last_seen", {}) or {}
-            self._candidate_last_seen = {
-                str(w): float(t) for w, t in raw_last_seen.items() if w in self._candidate_counts
-            }
+            if not isinstance(raw_blacklist, list):
+                raw_blacklist = []
+                lost = True
+            self.blacklist = {w for w in raw_blacklist if isinstance(w, str)}
+            lost = lost or not all(isinstance(w, str) for w in raw_blacklist)
+            self.dispreference = defaultdict(int, counts["dispreference"])
+            self.preferred = defaultdict(int, counts["preferred"])
+            self._blacklist_type_count = defaultdict(int, counts["blacklist_type_count"])
+            self._candidate_counts = defaultdict(int, counts["candidate_counts"])
+            # Older saves don't have this key, in which case the sweep
+            # backfills the field on first run rather than instantly
+            # expiring legacy entries.
+            raw_last_seen = data.get("candidate_last_seen", {})
+            if not isinstance(raw_last_seen, dict):
+                raw_last_seen = {}
+                lost = True
+            self._candidate_last_seen = {}
+            for word, seen in raw_last_seen.items():
+                # Infinity parses, and then cannot be written back.
+                if (
+                    isinstance(seen, bool)
+                    or not isinstance(seen, (int, float))
+                    or not math.isfinite(seen)
+                ):
+                    lost = True
+                elif word in self._candidate_counts:
+                    self._candidate_last_seen[word] = float(seen)
             # Absent from every model saved before the token store existed,
             # which from_dict reads as an empty store rather than an error.
-            self.tokens.from_dict(data.get("tokens", {}))
-            self.pointer.from_dict(data.get("pointer", {}))
+            if not self.tokens.from_dict(data.get("tokens", {})):
+                lost = True
+            if not self.pointer.from_dict(data.get("pointer", {})):
+                lost = True
             _logger.info(
                 "Model loaded from %s (%d blacklisted, %d capitalizations)",
                 path,
                 len(self.blacklist),
                 len(self.capitalization),
             )
+            if lost:
+                _logger.warning("Model file %s was only partly usable", path)
+                load_failed(path)
+            else:
+                load_succeeded(path)
+            self.loaded = True
         except Exception as e:
+            load_failed(path, e)
             _logger.warning("Failed to load model from %s: %s", path, e)
 
     def load_corpus(self, text: str) -> None:

@@ -35,6 +35,7 @@ success for work that was thrown away.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, ContextManager, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -250,14 +251,17 @@ class NullPredictor:
     def save(self) -> None:
         return None
 
+    def save_learned(self) -> bool:
+        return False
+
     def reload_from_disk(self) -> None:
         return None
 
     def reload_dictionary(self) -> bool:
         return False
 
-    def clear_user_data(self) -> None:
-        return None
+    def clear_user_data(self) -> list[Path]:
+        return []
 
 
 def is_loaded(predictor: object) -> bool:

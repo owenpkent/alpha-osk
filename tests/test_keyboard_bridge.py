@@ -8,6 +8,7 @@ don't want tests injecting real keystrokes.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,6 +27,23 @@ from src.snippets import SnippetStore
 
 # Taken at import, before conftest's session fixture swaps in its stub.
 _REAL_WINDOW_IS_GAME = kb._window_is_game
+
+
+@pytest.fixture
+def qapp():
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QGuiApplication
+
+    from tests.qt_settings_scope import TEST_APP, TEST_ORG
+
+    app = QGuiApplication.instance()
+    if app is None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        QCoreApplication.setOrganizationName(TEST_ORG)
+        QCoreApplication.setApplicationName(TEST_APP)
+        app = QGuiApplication([])
+    assert QCoreApplication.organizationName() == TEST_ORG
+    return app
 
 
 @pytest.fixture
@@ -2158,6 +2176,16 @@ class TestEachWordIsLearnedOnce:
         assert "zavomelo" not in self._ngram(bridge)._user_bigrams
         saved = json.loads(model.read_text(encoding="utf-8"))
         assert "zavomelo" not in json.dumps(saved)
+
+    def test_clearing_reports_whether_anything_is_left(self, bridge: KeyboardBridge):
+        assert bridge.clearUserData() is True
+        model = bridge._predictor._model_dir / "ngram_model.json"
+        with patch.object(bridge._predictor, "save", side_effect=OSError("full")):
+            assert bridge.clearUserData() is False
+        left = model.with_name("ngram_model.json.abcdefgh.tmp")
+        with patch.object(bridge._predictor, "clear_user_data", return_value=[left]):
+            assert bridge.clearUserData() is False
+        assert bridge.clearUserData() is True
 
     def test_a_word_typed_three_times_in_a_row_makes_no_self_link(self, bridge: KeyboardBridge):
         _type(bridge, "zavomelo zavomelo zavomelo ")
@@ -6690,3 +6718,62 @@ class TestBackspaceRetractsOnlyTheBoundaryItBackspacedOver:
         bridge.pressSpecialKey("backspace")
         assert calls == []
         assert bridge._undoable is None
+
+
+class TestLearningIsSavedWhileRunning:
+    """The model used to reach disk only on quit, so a crash or a power cut
+    lost everything learned since launch."""
+
+    @pytest.fixture
+    def bridge(self, qapp, bridge: KeyboardBridge) -> KeyboardBridge:
+        """A QTimer only runs under an application, built before the bridge."""
+        return bridge
+
+    @pytest.fixture
+    def saves(self, bridge: KeyboardBridge, monkeypatch) -> dict:
+        calls = {"model": 0, "analytics": 0, "new": True}
+
+        def _save_learned() -> bool:
+            calls["model"] += 1
+            return calls["new"]
+
+        def _save_analytics() -> None:
+            calls["analytics"] += 1
+
+        monkeypatch.setattr(bridge._predictor, "save_learned", _save_learned)
+        monkeypatch.setattr(bridge._analytics, "save", _save_analytics)
+        return calls
+
+    def test_the_timer_runs_until_shutdown(self, bridge: KeyboardBridge, saves):
+        assert bridge._autosave_timer.isActive()
+        bridge._autosave_timer.timeout.emit()
+        assert (saves["model"], saves["analytics"]) == (1, 1)
+        bridge.shutdown()
+        assert not bridge._autosave_timer.isActive()
+
+    def test_nothing_new_writes_no_analytics(self, bridge: KeyboardBridge, saves):
+        saves["new"] = False
+        bridge._autosave_learned()
+        assert (saves["model"], saves["analytics"]) == (1, 0)
+
+    def test_the_auto_save_setting_covers_it(self, bridge: KeyboardBridge, saves):
+        bridge.setAutoSaveOnExit(False)
+        bridge._autosave_learned()
+        assert saves["model"] == 0
+
+    def test_a_failed_save_does_not_escape_the_timer(self, bridge: KeyboardBridge, monkeypatch):
+        def _full() -> bool:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(bridge._predictor, "save_learned", _full)
+        bridge._autosave_learned()
+
+    def test_the_engine_still_loading_is_left_alone(self, bridge: KeyboardBridge, saves):
+        from src.prediction.null_predictor import NullPredictor
+
+        real, bridge._predictor = bridge._predictor, NullPredictor()
+        try:
+            bridge._autosave_learned()
+        finally:
+            bridge._predictor = real
+        assert saves["model"] == saves["analytics"] == 0

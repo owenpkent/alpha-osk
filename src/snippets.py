@@ -58,7 +58,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .atomic_write import atomic_write_json
+from .atomic_write import atomic_write_json, is_unopened, load_failed, load_succeeded
 from .platform import get_config_dir
 
 _logger = logging.getLogger("Snippets")
@@ -102,8 +102,11 @@ _SNIPPETS_FILENAME = "snippets.json"
 
 def _clean_label(label: str) -> str:
     """Collapse a label to a single trimmed line within the length cap."""
-    label = str(label).replace("\r", " ").replace("\n", " ").strip()
-    return label[:MAX_LABEL_LEN]
+    return _flatten_label(label)[:MAX_LABEL_LEN]
+
+
+def _flatten_label(label: str) -> str:
+    return str(label).replace("\r", " ").replace("\n", " ").strip()
 
 
 def _clean_value(value: str) -> str:
@@ -125,10 +128,13 @@ def _clean_value(value: str) -> str:
     ``ord(ch) >= 0x20`` test alone would let DEL through on a
     technicality.
     """
-    cleaned = "".join(
+    return _strip_controls(value)[:MAX_VALUE_LEN]
+
+
+def _strip_controls(value: str) -> str:
+    return "".join(
         ch for ch in str(value) if ch in ("\n", "\t") or (ord(ch) >= 0x20 and ord(ch) != 0x7F)
     )
-    return cleaned[:MAX_VALUE_LEN]
 
 
 def _clean_color(color: object) -> str:
@@ -141,6 +147,22 @@ def _clean_color(color: object) -> str:
         return ""
     name = color.strip().lower()
     return name if name in SNIPPET_COLORS else ""
+
+
+def _loses_data(item: object) -> bool:
+    """Whether loading *item* would discard something the user put in it.
+
+    Normalising text is not a loss; a wrong type, a cut at a cap, an
+    unknown colour or a record with neither field is.
+    """
+    if not isinstance(item, dict) or not ("label" in item or "value" in item):
+        return True
+    label, value = item.get("label", ""), item.get("value", "")
+    if not isinstance(label, str) or not isinstance(value, str):
+        return True
+    if len(_flatten_label(label)) > MAX_LABEL_LEN or len(_strip_controls(value)) > MAX_VALUE_LEN:
+        return True
+    return item.get("color") not in (None, "") and not _clean_color(item.get("color"))
 
 
 class SnippetStore:
@@ -158,6 +180,9 @@ class SnippetStore:
         self._path = Path(path)
         self._snippets: List[Dict[str, str]] = []
         self._loaded = False
+        #: Why the last change was not saved: "" (no save problem),
+        #: "unreadable" (the file could not be opened at load) or "write".
+        self.save_problem = ""
 
     # --- Persistence ---------------------------------------------------
 
@@ -179,21 +204,24 @@ class SnippetStore:
                     "snippets.json exceeds %d bytes — ignoring and reseeding",
                     _MAX_FILE_BYTES,
                 )
+                load_failed(self._path)
                 self._seed_defaults()
                 return
             with open(self._path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError, RecursionError) as exc:
             _logger.warning("Failed to load snippets (%s) — using defaults", exc)
+            load_failed(self._path, exc)
             self._seed_defaults()
             return
 
         raw = data.get("snippets") if isinstance(data, dict) else None
         if not isinstance(raw, list):
+            load_failed(self._path)
             self._seed_defaults()
             return
-
         cleaned: List[Dict[str, str]] = []
+        partial = any(_loses_data(item) for item in raw)
         for item in raw:
             if not isinstance(item, dict):
                 continue
@@ -203,22 +231,41 @@ class SnippetStore:
             if not label and not value:
                 continue
             color = _clean_color(item.get("color"))
-            cleaned.append({"label": label, "value": value, "color": color})
             if len(cleaned) >= MAX_SNIPPETS:
+                partial = True
                 break
+            cleaned.append({"label": label, "value": value, "color": color})
+
+        if partial:
+            _logger.warning("snippets.json was only partly usable")
+            load_failed(self._path)
+        else:
+            load_succeeded(self._path)
 
         # A file that parsed but held nothing usable falls back to the
         # seeded slots so the user is never left with an empty list they
         # didn't deliberately create.
         self._snippets = cleaned if cleaned else self._default_snippets()
 
-    def save(self) -> None:
-        """Write snippets to disk atomically (tempfile then rename)."""
+    def save(self) -> bool:
+        """Write snippets to disk atomically.  Returns whether it was written."""
         payload = {"version": SCHEMA_VERSION, "snippets": self._snippets}
         try:
             atomic_write_json(self._path, payload, indent=2, ensure_ascii=False)
         except OSError as exc:
             _logger.warning("Failed to save snippets: %s", exc)
+            self.save_problem = "unreadable" if is_unopened(self._path) else "write"
+            return False
+        self.save_problem = ""
+        return True
+
+    def _commit(self, snippets: List[Dict[str, str]]) -> bool:
+        """Adopt *snippets* only if they reach disk."""
+        previous, self._snippets = self._snippets, snippets
+        if self.save():
+            return True
+        self._snippets = previous
+        return False
 
     # --- Seeding -------------------------------------------------------
 
@@ -256,16 +303,17 @@ class SnippetStore:
         """
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if not (0 <= index < len(self._snippets)):
             return False
         existing = self._snippets[index].get("color", "")
-        self._snippets[index] = {
+        changed = list(self._snippets)
+        changed[index] = {
             "label": _clean_label(label),
             "value": _clean_value(value),
             "color": existing if color is None else _clean_color(color),
         }
-        self.save()
-        return True
+        return self._commit(changed)
 
     def set_color(self, index: int, color: str) -> bool:
         """Tag the snippet at *index*.  Returns True if the tag changed.
@@ -277,40 +325,38 @@ class SnippetStore:
         """
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if not (0 <= index < len(self._snippets)):
             return False
         cleaned = _clean_color(color)
         if self._snippets[index].get("color", "") == cleaned:
             return False
-        self._snippets[index]["color"] = cleaned
-        self.save()
-        return True
+        changed = list(self._snippets)
+        changed[index] = {**changed[index], "color": cleaned}
+        return self._commit(changed)
 
     def add(self, label: str = "", value: str = "", color: str = "") -> bool:
         """Append a new snippet.  Returns False if at the size cap."""
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if len(self._snippets) >= MAX_SNIPPETS:
             return False
-        self._snippets.append(
-            {
-                "label": _clean_label(label),
-                "value": _clean_value(value),
-                "color": _clean_color(color),
-            }
-        )
-        self.save()
-        return True
+        added = {
+            "label": _clean_label(label),
+            "value": _clean_value(value),
+            "color": _clean_color(color),
+        }
+        return self._commit([*self._snippets, added])
 
     def delete(self, index: int) -> bool:
         """Remove the snippet at *index*.  Returns True on change."""
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if not (0 <= index < len(self._snippets)):
             return False
-        del self._snippets[index]
-        self.save()
-        return True
+        return self._commit(self._snippets[:index] + self._snippets[index + 1 :])
 
     def move(self, index: int, direction: int) -> bool:
         """Move the snippet at *index* up (-1) or down (+1) one position.
@@ -319,6 +365,7 @@ class SnippetStore:
         """
         if not self._loaded:
             self.load()
+        self.save_problem = ""
         if direction not in (-1, 1):
             return False
         target = index + direction
@@ -326,12 +373,9 @@ class SnippetStore:
             return False
         if not (0 <= target < len(self._snippets)):
             return False
-        self._snippets[index], self._snippets[target] = (
-            self._snippets[target],
-            self._snippets[index],
-        )
-        self.save()
-        return True
+        changed = list(self._snippets)
+        changed[index], changed[target] = changed[target], changed[index]
+        return self._commit(changed)
 
     def reload_from_disk(self) -> None:
         """Re-read snippets.json from disk (used after a data import)."""

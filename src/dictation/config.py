@@ -39,7 +39,12 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any
 
-from ..atomic_write import atomic_write_json
+from ..atomic_write import (
+    atomic_write_json,
+    delete_copies,
+    load_failed,
+    load_succeeded,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -449,9 +454,17 @@ class DictationConfig:
                 data = json.load(fh)
             if not isinstance(data, dict):
                 return cfg
-        except (OSError, json.JSONDecodeError, ValueError, RecursionError):
+        except OSError as exc:
             _logger.warning("dictation.json could not be read, using defaults", exc_info=True)
+            load_failed(target, exc)
             return cfg
+        except (ValueError, RecursionError):
+            # Unlike the other stores, a damaged file is not kept: it may hold
+            # API keys, and everything in it can be entered again.
+            _logger.warning("dictation.json is damaged, using defaults", exc_info=True)
+            load_succeeded(target)
+            return cfg
+        load_succeeded(target)
 
         cfg.enabled = bool(data.get("enabled", False))
 
@@ -495,6 +508,13 @@ class DictationConfig:
         cfg.history_enabled = bool(data.get("history_enabled", True))
         cfg.auto_copy = bool(data.get("auto_copy", True))
         return cfg
+
+    def delete_leftovers(self, path: Path | None = None) -> bool:
+        """Delete files a stopped save left behind, which can hold a cleared key.
+
+        False if one could not be deleted.
+        """
+        return not delete_copies(path or _config_path())
 
     def save(self, path: Path | None = None) -> bool:
         """Write atomically.  Returns False on failure rather than raising."""
