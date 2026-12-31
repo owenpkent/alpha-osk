@@ -656,7 +656,7 @@ Full write-up: `docs/build/AUTO_UPDATE.md`. Release checklist: `docs/build/WINDO
 
 Full write-up: `docs/build/WEBSITE.md` (section of the same name). Read it before changing this area.
 
-- Source is the separate repo `owenpkent/alpha-osk-website` (static, no build, Netlify). **A release never edits it**: `scripts/alphaosk.js` reads the latest tag from the releases API at page load. Its CSP must keep `https://api.github.com` in `connect-src`.
+- Source is the separate repo `owenpkent/alpha-osk-website` (static, no build, Netlify). **A release never edits it**: `scripts/alphaosk.js` reads the newest release from the releases API at page load (`latest` and the release list, highest version, vetted by `check_for_update`'s rules). **Those rules are pinned by `tests/data/release_selection_cases.json`, which is byte-identical to `tests/release-selection-cases.json` in the website repo**: change what either accepts by changing that file in both. Its CSP must keep `https://api.github.com` in `connect-src`.
 - **This repo is the authority for its content** (`README.md`, `docs/PRIVACY.md`). Changing the platform table, the telemetry-endpoint note or the test count here means changing them there in the same sitting.
 - Screenshots and icons are generated (`scripts/capture_screenshots.py`, that repo's `tools/gen_assets.py`), never hand-made or real typing.
 

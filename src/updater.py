@@ -301,9 +301,34 @@ def _fetch_json(url: str, timeout: float, max_bytes: int) -> object:
         return None
 
 
+def _upload_finished(asset: dict) -> bool:
+    """False when the API says this file is not all there.
+
+    A failed upload leaves an asset under the right name with state
+    ``starter`` and no bytes, and one still in progress is ``open``.
+    Taking either as the installer would download nothing, fail the
+    signature check, and hide an older release that does install.
+
+    Refused on what the record says, not on what it leaves out: GitHub
+    sends both fields with every asset, and a build in the field cannot
+    be repaired if a check here starts to depend on one that goes away.
+    The website's download buttons apply the same rule
+    (``isFinishedUpload`` in its ``scripts/alphaosk.js``).
+    """
+    state = asset.get("state")
+    if state is not None and state != "uploaded":
+        return False
+    size = asset.get("size")
+    if size is not None:
+        if isinstance(size, bool) or not isinstance(size, (int, float)) or not size > 0:
+            return False
+    return True
+
+
 def _vet_release(data: object, current_version: str) -> Optional[UpdateInfo]:
     """Turn one release record into an UpdateInfo, if it is a newer,
-    published release that carries our installer under its exact name."""
+    published release that carries our installer, fully uploaded, under
+    its exact name."""
     if not isinstance(data, dict):
         return None
     # "latest" is never a draft or a pre-release; a list entry can be.
@@ -333,6 +358,9 @@ def _vet_release(data: object, current_version: str) -> Optional[UpdateInfo]:
             continue
         if not _is_safe_download_url(url):
             _logger.warning("Rejecting asset URL outside whitelist: %s", url)
+            continue
+        if not _upload_finished(asset):
+            _logger.info("Skipping an installer asset whose upload did not finish")
             continue
         return UpdateInfo(
             version=candidate_version,
